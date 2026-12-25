@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useState } from 'react'
 import { motion } from 'motion/react'
-import type { ResolvedColorMode } from '../types/dock'
+import type { MotionFeel, ResolvedColorMode } from '../types/dock'
+import { getMotionFeel } from '../theme/designTokens'
 
 export interface ContextMenuItem {
   label: string
@@ -14,6 +15,7 @@ interface ContextMenuProps {
   x: number
   y: number
   resolvedMode: ResolvedColorMode
+  motionFeel: MotionFeel
   items: ContextMenuItem[]
   menuRef: React.RefObject<HTMLDivElement | null>
   onClose: () => void
@@ -23,17 +25,20 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   x,
   y,
   resolvedMode,
+  motionFeel,
   items,
   menuRef,
   onClose,
 }) => {
   const isLight = resolvedMode === 'light'
-  const [pos, setPos] = useState<{ left: number; top: number }>({
+  const feel = getMotionFeel(motionFeel)
+
+  const [layout, setLayout] = useState<{ left: number; top: number; origin: string }>({
     left: Math.max(12, Math.min(window.innerWidth - 220, x)),
     top: Math.max(12, y - items.length * 34 - 16),
+    origin: 'left bottom',
   })
 
-  // Measure actual rendered height and smartly flip upward vs downward so it NEVER covers the clicked icon
   useLayoutEffect(() => {
     const el = menuRef.current
     if (!el) return
@@ -41,27 +46,36 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     const w = rect.width || 208
     const h = rect.height || items.length * 34 + 16
 
-    const left = Math.max(12, Math.min(window.innerWidth - w - 12, x))
-    const canOpenUp = y - h - 8 >= 12
-    const top = canOpenUp
+    const openRight = x + w + 12 <= window.innerWidth
+    const left = openRight
+      ? Math.max(12, x)
+      : Math.max(12, Math.min(window.innerWidth - w - 12, x - w))
+
+    const openUp = y - h - 8 >= 12
+    const top = openUp
       ? y - h - 8
       : Math.max(12, Math.min(window.innerHeight - h - 12, y + 8))
 
-    setPos({ left, top })
+    const origin = `${openRight ? 'left' : 'right'} ${openUp ? 'bottom' : 'top'}`
+    setLayout({ left, top, origin })
   }, [x, y, items.length, menuRef])
 
   return (
     <motion.div
       ref={menuRef}
-      initial={{ opacity: 0, scale: 0.92, y: 6 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.94, y: 4 }}
-      transition={{ type: 'spring', stiffness: 520, damping: 32 }}
-      style={{ left: pos.left, top: pos.top }}
-      className={`fixed z-50 w-52 p-1.5 rounded-2xl shadow-2xl backdrop-blur-2xl border ${
+      initial={{ opacity: 0, scale: 0.9 }}
+      animate={{ opacity: 1, scale: 1, transition: { type: 'spring', ...feel.pointerSpring } }}
+      exit={{ opacity: 0, scale: 0.93, transition: feel.fastExit }}
+      style={{
+        left: layout.left,
+        top: layout.top,
+        transformOrigin: layout.origin,
+        willChange: 'transform, opacity',
+      }}
+      className={`fixed z-50 w-52 p-1.5 rounded-2xl shadow-2xl border ${
         isLight
-          ? 'bg-white/94 border-white/90 text-slate-800'
-          : 'bg-slate-900/92 border-white/20 text-white/95'
+          ? 'bg-white/96 border-slate-900/12 text-slate-800'
+          : 'bg-slate-900/95 border-white/20 text-white/95'
       }`}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -79,7 +93,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               onClose()
               item.onClick()
             }}
-            className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-[12.5px] cursor-pointer transition-colors ${
+            className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-[12.5px] cursor-pointer transition-colors duration-100 ${
               item.danger
                 ? isLight
                   ? 'text-rose-600 hover:bg-rose-500/12'

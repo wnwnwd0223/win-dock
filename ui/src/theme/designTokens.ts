@@ -136,8 +136,14 @@ export interface MotionFeelMeta {
   id: MotionFeel
   name: string
   desc: string
-  spring: { stiffness: number; damping: number; mass: number }
-  dockSpring: { stiffness: number; damping: number; mass: number }
+  /** Overlay & drawer entrance spring */
+  spring: { stiffness: number; damping: number; mass: number; restDelta: number; restSpeed: number }
+  /** Pure-GPU dock magnification & neighbor-push spring (unitless scale / px) */
+  dockSpring: { stiffness: number; damping: number; mass: number; restDelta: number; restSpeed: number }
+  /** Crisp asymmetric Apple HIG exit curve */
+  fastExit: { duration: number; ease: [number, number, number, number] }
+  /** Snappy pointer-arrow & indicator tracking spring */
+  pointerSpring: { stiffness: number; damping: number; mass: number; restDelta: number; restSpeed: number }
 }
 
 export const MOTION_FEEL_OPTIONS: MotionFeelMeta[] = [
@@ -145,22 +151,28 @@ export const MOTION_FEEL_OPTIONS: MotionFeelMeta[] = [
     id: 'silky',
     name: '丝滑柔顺',
     desc: '如水顺滑',
-    spring: { stiffness: 360, damping: 28, mass: 0.76 },
-    dockSpring: { stiffness: 280, damping: 12, mass: 0.12 },
+    spring: { stiffness: 360, damping: 28, mass: 0.76, restDelta: 0.002, restSpeed: 0.01 },
+    dockSpring: { stiffness: 260, damping: 16.5, mass: 0.22, restDelta: 0.002, restSpeed: 0.01 },
+    fastExit: { duration: 0.13, ease: [0.32, 0.72, 0, 1] },
+    pointerSpring: { stiffness: 440, damping: 32, mass: 0.68, restDelta: 0.2, restSpeed: 0.5 },
   },
   {
     id: 'bouncy',
     name: 'Q 弹灵动',
     desc: '苹果果冻感',
-    spring: { stiffness: 450, damping: 19, mass: 0.68 },
-    dockSpring: { stiffness: 390, damping: 8.2, mass: 0.12 },
+    spring: { stiffness: 440, damping: 20, mass: 0.68, restDelta: 0.002, restSpeed: 0.01 },
+    dockSpring: { stiffness: 340, damping: 14, mass: 0.22, restDelta: 0.002, restSpeed: 0.01 },
+    fastExit: { duration: 0.12, ease: [0.32, 0.72, 0, 1] },
+    pointerSpring: { stiffness: 500, damping: 25, mass: 0.62, restDelta: 0.2, restSpeed: 0.5 },
   },
   {
     id: 'crisp',
     name: '跟手利落',
     desc: '指哪打哪',
-    spring: { stiffness: 580, damping: 38, mass: 0.58 },
-    dockSpring: { stiffness: 520, damping: 17, mass: 0.12 },
+    spring: { stiffness: 580, damping: 38, mass: 0.58, restDelta: 0.002, restSpeed: 0.01 },
+    dockSpring: { stiffness: 480, damping: 22, mass: 0.2, restDelta: 0.002, restSpeed: 0.01 },
+    fastExit: { duration: 0.095, ease: [0.32, 0.72, 0, 1] },
+    pointerSpring: { stiffness: 660, damping: 40, mass: 0.55, restDelta: 0.2, restSpeed: 0.5 },
   },
 ]
 

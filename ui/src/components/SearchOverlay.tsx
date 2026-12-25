@@ -31,6 +31,7 @@ interface SearchOverlayProps {
   refractionStrength: number
   cornerStyle: CornerStyle
   motionFeel: MotionFeel
+  layoutKey?: string | number
   overlayRef: React.RefObject<HTMLDivElement | null>
   onLaunch: (app: DockAppItem) => void
   onClose: () => void
@@ -48,6 +49,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
   refractionStrength,
   cornerStyle,
   motionFeel,
+  layoutKey,
   overlayRef,
   onLaunch,
   onClose,
@@ -118,10 +120,10 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 18, scale: 0.95 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 12, scale: 0.96 }}
-      transition={{ type: 'spring', ...feel.spring }}
+      initial={{ opacity: 0, y: 16, scale: 0.95 }}
+      animate={{ opacity: 1, y: 0, scale: 1, transition: { type: 'spring', ...feel.spring } }}
+      exit={{ opacity: 0, y: 10, scale: 0.96, transition: feel.fastExit }}
+      style={{ willChange: 'transform, opacity' }}
       className="pointer-events-auto w-[min(90vw,540px)]"
     >
       <LiquidGlassSurface
@@ -135,6 +137,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
         blurStrength={blurStrength}
         refractionStrength={refractionStrength}
         roundedClass={roundedClass}
+        layoutKey={layoutKey}
         contentClassName="p-3"
       >
         <div
@@ -190,17 +193,26 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
                     onLaunch(res.app)
                     onClose()
                   }}
-                  className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-left cursor-pointer transition-colors ${
+                  className={`relative w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-left cursor-pointer transition-colors duration-100 ${
                     active
                       ? isLight
-                        ? 'bg-sky-500/18 text-slate-900'
-                        : 'bg-white/16 text-white'
+                        ? 'text-slate-900'
+                        : 'text-white'
                       : isLight
-                        ? 'hover:bg-slate-900/6 text-slate-800'
-                        : 'hover:bg-white/8 text-white/85'
+                        ? 'text-slate-800'
+                        : 'text-white/85'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  {active && (
+                    <motion.div
+                      layoutId="search-active-row"
+                      transition={{ type: 'spring', stiffness: 560, damping: 36, restDelta: 0.2 }}
+                      className={`pointer-events-none absolute inset-0 rounded-xl ${
+                        isLight ? 'bg-sky-500/18' : 'bg-white/16'
+                      }`}
+                    />
+                  )}
+                  <div className="relative z-10 flex items-center gap-3 min-w-0">
                     {res.app.iconUrl ? (
                       <img src={res.app.iconUrl} alt="" className="w-7 h-7 object-contain shrink-0" />
                     ) : (
@@ -211,7 +223,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
                       <div className="text-[11px] opacity-55 truncate">{res.app.path}</div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="relative z-10 flex items-center gap-2 shrink-0">
                     <span
                       className={`text-[10.5px] px-2 py-0.5 rounded-full ${
                         isLight ? 'bg-slate-900/8 text-slate-600' : 'bg-white/10 text-white/65'

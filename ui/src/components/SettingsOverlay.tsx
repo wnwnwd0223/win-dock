@@ -86,10 +86,18 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('appearance')
+  const [tabDir, setTabDir] = useState<number>(1)
   const isLight = resolvedMode === 'light'
   const feel = getMotionFeel(settings.motionFeel)
   const roundedClass = getCornerRadiusClass(settings.cornerStyle, 'panel')
   const currentMaterialMeta = getMaterialMeta(settings.material)
+
+  const tabOrder: SettingsTab[] = ['appearance', 'motion', 'system']
+  const switchTab = (next: SettingsTab) => {
+    if (next === tab) return
+    setTabDir(tabOrder.indexOf(next) > tabOrder.indexOf(tab) ? 1 : -1)
+    setTab(next)
+  }
 
   const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
     { id: 'appearance', label: '材质与主题', icon: <Palette className="w-3.5 h-3.5" /> },
@@ -117,10 +125,10 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 18, scale: 0.94 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 12, scale: 0.95 }}
-      transition={{ type: 'spring', ...feel.spring }}
+      initial={{ opacity: 0, y: 16, scale: 0.95 }}
+      animate={{ opacity: 1, y: 0, scale: 1, transition: { type: 'spring', ...feel.spring } }}
+      exit={{ opacity: 0, y: 10, scale: 0.96, transition: feel.fastExit }}
+      style={{ willChange: 'transform, opacity' }}
       className="pointer-events-auto w-[min(94vw,548px)]"
     >
       <LiquidGlassSurface
@@ -161,7 +169,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => setTab(t.id)}
+                  onClick={() => switchTab(t.id)}
                   className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium cursor-pointer transition-colors ${
                     active
                       ? 'text-white'
@@ -173,7 +181,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   {active && (
                     <motion.div
                       layoutId="settings-tab-pill"
-                      transition={{ type: 'spring', ...feel.spring }}
+                      transition={{ type: 'spring', ...feel.pointerSpring }}
                       className="absolute inset-0 rounded-full bg-sky-500 shadow-[0_2px_10px_rgba(56,189,248,0.45)]"
                     />
                   )}
@@ -197,16 +205,15 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
           </button>
         </div>
 
-        {/* Tab Body */}
+        {/* Tab Body — direction-aware horizontal slide synced with top segmented pill */}
         <div className="min-h-[304px] max-h-[344px] overflow-y-auto glass-scroll pr-0.5 text-[12px]">
-          <AnimatePresence mode="wait">
+          <AnimatePresence mode="wait" initial={false}>
             {tab === 'appearance' && (
               <motion.div
                 key="tab-appearance"
-                initial={{ opacity: 0, x: -8 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 8 }}
-                transition={{ duration: 0.16 }}
+                initial={{ opacity: 0, x: tabDir * 14 }}
+                animate={{ opacity: 1, x: 0, transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] } }}
+                exit={{ opacity: 0, x: -tabDir * 10, transition: { duration: 0.08, ease: 'easeIn' } }}
                 className="space-y-3.5"
               >
                 {/* Color Mode + Corner Style */}
@@ -282,7 +289,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           key={mat.id}
                           type="button"
                           onClick={() => onUpdateSettings({ material: mat.id })}
-                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-all ${
+                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
                             active ? activeCard : subtleCard
                           }`}
                         >
@@ -378,10 +385,9 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
             {tab === 'motion' && (
               <motion.div
                 key="tab-motion"
-                initial={{ opacity: 0, x: -8 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 8 }}
-                transition={{ duration: 0.16 }}
+                initial={{ opacity: 0, x: tabDir * 14 }}
+                animate={{ opacity: 1, x: 0, transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] } }}
+                exit={{ opacity: 0, x: -tabDir * 10, transition: { duration: 0.08, ease: 'easeIn' } }}
                 className="space-y-3.5"
               >
                 {/* Hover effects (5 choices + 1 live-feel hint card for balanced 3x2 grid) */}
@@ -397,7 +403,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           key={opt.id}
                           type="button"
                           onClick={() => onUpdateSettings({ hoverEffect: opt.id })}
-                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-all ${
+                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
                             active ? activeCard : subtleCard
                           }`}
                         >
@@ -454,7 +460,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           key={opt.id}
                           type="button"
                           onClick={() => onUpdateSettings({ drawerAnimation: opt.id })}
-                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-all ${
+                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
                             active ? activeCard : subtleCard
                           }`}
                         >
@@ -544,10 +550,9 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
             {tab === 'system' && (
               <motion.div
                 key="tab-system"
-                initial={{ opacity: 0, x: -8 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 8 }}
-                transition={{ duration: 0.16 }}
+                initial={{ opacity: 0, x: tabDir * 14 }}
+                animate={{ opacity: 1, x: 0, transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] } }}
+                exit={{ opacity: 0, x: -tabDir * 10, transition: { duration: 0.08, ease: 'easeIn' } }}
                 className="space-y-3.5"
               >
                 {/* Backdrop mode — theme-aware card styling */}

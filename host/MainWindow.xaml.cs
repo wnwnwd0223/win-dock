@@ -54,6 +54,7 @@ public partial class MainWindow : Window
     private bool _draggingInside = false;
     private bool _edgeTriggered = false;
     private bool _liveAffinityActive = false;
+    private bool _isClickThrough = true;
     private long _clickThroughGraceUntil = 0;
     private int _lastCursorX = int.MinValue;
     private int _lastCursorY = int.MinValue;
@@ -145,7 +146,7 @@ public partial class MainWindow : Window
         _hwnd = new WindowInteropHelper(this).Handle;
 
         Win32Interop.SetToolWindow(_hwnd);
-        Win32Interop.SetClickThrough(_hwnd, true);
+        SetClickThroughCached(true);
         SyncLiveDisplayAffinity(_config.Settings.BackdropMode == "live");
 
         _hwndSource = HwndSource.FromHwnd(_hwnd);
@@ -232,7 +233,7 @@ public partial class MainWindow : Window
             if (!_hasOpenOverlay)
             {
                 _clickThroughGraceUntil = Environment.TickCount64 + 450;
-                Win32Interop.SetClickThrough(_hwnd, false);
+                SetClickThroughCached(false);
                 Activate();
                 Win32Interop.SetForegroundWindow(_hwnd);
                 WebView.Focus();
@@ -251,7 +252,7 @@ public partial class MainWindow : Window
             if (_config.Settings.AutoHide)
             {
                 _edgeTriggered = true;
-                _clickThroughGraceUntil = Environment.TickCount64 + 350;
+                _clickThroughGraceUntil = Environment.TickCount64 + 480;
             }
             SendEvent("edgeHover", new { active = true });
         }
@@ -849,11 +850,18 @@ public partial class MainWindow : Window
         WebView.CoreWebView2.PostWebMessageAsString(json);
     }
 
+    private void SetClickThroughCached(bool clickThrough)
+    {
+        if (_hwnd == IntPtr.Zero || _isClickThrough == clickThrough) return;
+        _isClickThrough = clickThrough;
+        Win32Interop.SetClickThrough(_hwnd, clickThrough);
+    }
+
     private void StartHitTestLoop()
     {
         _hitTestTimer = new DispatcherTimer(DispatcherPriority.Render)
         {
-            Interval = TimeSpan.FromMilliseconds(16)
+            Interval = TimeSpan.FromMilliseconds(8)
         };
         _hitTestTimer.Tick += (_, _) =>
         {
@@ -865,20 +873,24 @@ public partial class MainWindow : Window
             _lastCursorX = pt.X;
             _lastCursorY = pt.Y;
 
-            if (!cursorMoved && !isMouseDown && !_hasOpenOverlay && Environment.TickCount64 > _clickThroughGraceUntil)
+            // Keep 8ms crisp responsiveness whenever near bottom Dock zone (200 DIP), moving, or holding overlay;
+            // only relax to 24ms after ~1.5s of total stillness away from Dock.
+            int hotZonePx = (int)Math.Ceiling(200 * _dpiY);
+            bool nearDockZone = pt.Y >= _workBottomPx - hotZonePx;
+            if (!cursorMoved && !isMouseDown && !_hasOpenOverlay && !nearDockZone && Environment.TickCount64 > _clickThroughGraceUntil)
             {
                 _idleTicks++;
-                if (_idleTicks > 20 && _hitTestTimer.Interval.TotalMilliseconds < 40)
+                if (_idleTicks > 180 && _hitTestTimer.Interval.TotalMilliseconds < 20)
                 {
-                    _hitTestTimer.Interval = TimeSpan.FromMilliseconds(48);
+                    _hitTestTimer.Interval = TimeSpan.FromMilliseconds(24);
                 }
             }
             else
             {
                 _idleTicks = 0;
-                if (_hitTestTimer.Interval.TotalMilliseconds > 20)
+                if (_hitTestTimer.Interval.TotalMilliseconds > 10)
                 {
-                    _hitTestTimer.Interval = TimeSpan.FromMilliseconds(16);
+                    _hitTestTimer.Interval = TimeSpan.FromMilliseconds(8);
                 }
             }
 
@@ -915,7 +927,7 @@ public partial class MainWindow : Window
                 if (atBottomTrigger && !_edgeTriggered)
                 {
                     _edgeTriggered = true;
-                    _clickThroughGraceUntil = Environment.TickCount64 + 350;
+                    _clickThroughGraceUntil = Environment.TickCount64 + 480;
                     SendEvent("edgeHover", new { active = true });
                 }
                 else if (_edgeTriggered && !insideInteractive && !_hasOpenOverlay &&
@@ -938,7 +950,7 @@ public partial class MainWindow : Window
 
             bool inGracePeriod = Environment.TickCount64 <= _clickThroughGraceUntil;
             bool shouldBlockClickThrough = _isDialogOpen || insideInteractive || _draggingInside || inGracePeriod;
-            Win32Interop.SetClickThrough(_hwnd, !shouldBlockClickThrough);
+            SetClickThroughCached(!shouldBlockClickThrough);
         };
         _hitTestTimer.Start();
     }

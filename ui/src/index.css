@@ -53,6 +53,12 @@
   will-change: transform;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .aurora-drift {
+    animation: none !important;
+  }
+}
+
 /* Material specular rims — dark & light calibrated */
 .rim-liquid-dark {
   box-shadow:

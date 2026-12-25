@@ -24,7 +24,7 @@ import type {
   ViewportMetrics,
 } from './types/dock'
 import { DEFAULT_SETTINGS, hostBridge } from './bridge/hostBridge'
-import { resolveColorMode } from './theme/designTokens'
+import { getMotionFeel, resolveColorMode } from './theme/designTokens'
 import { LiquidGlassFilterDefs, LiquidGlassSurface } from './components/LiquidGlassSurface'
 import { DockBar } from './components/DockBar'
 import { GroupDrawer } from './components/GroupDrawer'
@@ -80,7 +80,7 @@ export default function App() {
   const scanRef = useRef<HTMLDivElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const renameRef = useRef<HTMLDivElement | null>(null)
-  const groupButtonMap = useRef<Map<string, HTMLElement>>(new Map())
+  const groupCenterMap = useRef<Map<string, () => number>>(new Map())
 
   const showToast = useCallback((message: string) => {
     setToastText(message)
@@ -90,9 +90,9 @@ export default function App() {
     }, 1900)
   }, [])
 
-  const registerGroupEl = useCallback((groupId: string, el: HTMLElement | null) => {
-    if (el) groupButtonMap.current.set(groupId, el)
-    else groupButtonMap.current.delete(groupId)
+  const registerGroupCenter = useCallback((groupId: string, getter: (() => number) | null) => {
+    if (getter) groupCenterMap.current.set(groupId, getter)
+    else groupCenterMap.current.delete(groupId)
   }, [])
 
   const flushSaveConfig = useCallback((cfg: DockConfig) => {
@@ -287,11 +287,15 @@ export default function App() {
     }
   }, [closeAllOverlays])
 
-  const updateAnchorForGroup = useCallback((groupId: string, buttonEl?: HTMLElement | null) => {
-    const el = buttonEl ?? groupButtonMap.current.get(groupId)
-    if (el) {
-      const r = el.getBoundingClientRect()
-      if (r.width > 0) setAnchorCenterX(r.left + r.width / 2)
+  const updateAnchorForGroup = useCallback((groupId: string, explicitCenterX?: number) => {
+    if (typeof explicitCenterX === 'number' && Number.isFinite(explicitCenterX)) {
+      setAnchorCenterX(explicitCenterX)
+      return
+    }
+    const getter = groupCenterMap.current.get(groupId)
+    if (getter) {
+      const cx = getter()
+      if (Number.isFinite(cx) && cx > 0) setAnchorCenterX(cx)
     }
   }, [])
 
@@ -361,27 +365,33 @@ export default function App() {
   }, [hasOpenOverlay, isDockHidden])
 
   useLayoutEffect(() => {
+    let rafId = 0
+    const schedulePush = () => {
+      if (rafId) return
+      rafId = requestAnimationFrame(() => {
+        rafId = 0
+        pushInteractiveRectsNow()
+      })
+    }
+
     pushInteractiveRectsNow()
-    const raf = requestAnimationFrame(pushInteractiveRectsNow)
-    const ro = new ResizeObserver(pushInteractiveRectsNow)
+    schedulePush()
+
+    const ro = new ResizeObserver(schedulePush)
     if (dockRef.current) ro.observe(dockRef.current)
     if (drawerRef.current) ro.observe(drawerRef.current)
     if (settingsRef.current) ro.observe(settingsRef.current)
     if (searchRef.current) ro.observe(searchRef.current)
     if (scanRef.current) ro.observe(scanRef.current)
 
-    const settle1 = window.setTimeout(pushInteractiveRectsNow, 180)
-    const settle2 = window.setTimeout(pushInteractiveRectsNow, 420)
-    const timer = hasOpenOverlay ? window.setInterval(pushInteractiveRectsNow, 250) : null
-    window.addEventListener('resize', pushInteractiveRectsNow)
+    const settle = window.setTimeout(pushInteractiveRectsNow, 260)
+    window.addEventListener('resize', schedulePush)
 
     return () => {
-      cancelAnimationFrame(raf)
+      if (rafId) cancelAnimationFrame(rafId)
       ro.disconnect()
-      window.clearTimeout(settle1)
-      window.clearTimeout(settle2)
-      if (timer) window.clearInterval(timer)
-      window.removeEventListener('resize', pushInteractiveRectsNow)
+      window.clearTimeout(settle)
+      window.removeEventListener('resize', schedulePush)
     }
   }, [
     pushInteractiveRectsNow,
@@ -407,7 +417,7 @@ export default function App() {
     [showToast]
   )
 
-  const handleDockItemClick = async (entry: DockEntry, buttonEl: HTMLElement) => {
+  const handleDockItemClick = async (entry: DockEntry, restingCenterX: number) => {
     setContextMenu(null)
     setRenameModal(null)
     if (entry.type === 'group') {
@@ -418,7 +428,7 @@ export default function App() {
         setActiveGroupId(null)
       } else {
         await maybeRefreshLiveBackdrop()
-        updateAnchorForGroup(entry.id, buttonEl)
+        updateAnchorForGroup(entry.id, restingCenterX)
         setActiveGroupId(entry.id)
       }
     } else if (entry.type === 'search') {
@@ -846,6 +856,7 @@ export default function App() {
   if (!config) return null
 
   const { settings } = config
+  const feel = getMotionFeel(settings.motionFeel)
   const resolvedMode = resolveColorMode(settings.colorMode, systemLight)
   const isLight = resolvedMode === 'light'
   const activeGroup =
@@ -877,18 +888,18 @@ export default function App() {
     >
       <LiquidGlassFilterDefs refractionStrength={settings.refractionStrength} />
 
-      {/* Lightweight Liquid Glass Toast Pill */}
+      {/* Lightweight Glass Toast Pill (no wasteful backdrop-blur over transparent desktop) */}
       <AnimatePresence>
         {toastText && (
           <motion.div
-            initial={{ opacity: 0, y: 12, scale: 0.92 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -6, scale: 0.94 }}
-            transition={{ type: 'spring', stiffness: 460, damping: 30 }}
-            className={`pointer-events-none fixed top-6 z-50 px-4 py-1.5 rounded-full text-[12px] font-medium shadow-xl backdrop-blur-2xl border ${
+            initial={{ opacity: 0, y: 10, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1, transition: { type: 'spring', ...feel.pointerSpring } }}
+            exit={{ opacity: 0, y: -6, scale: 0.95, transition: feel.fastExit }}
+            style={{ willChange: 'transform, opacity' }}
+            className={`pointer-events-none fixed top-6 z-50 px-4 py-1.5 rounded-full text-[12px] font-medium shadow-xl border ${
               isLight
-                ? 'bg-white/90 border-white/90 text-slate-800'
-                : 'bg-slate-900/88 border-white/20 text-white/95'
+                ? 'bg-white/95 border-slate-900/12 text-slate-800'
+                : 'bg-slate-900/94 border-white/20 text-white/95'
             }`}
           >
             {toastText}
@@ -983,6 +994,7 @@ export default function App() {
               refractionStrength={settings.refractionStrength}
               cornerStyle={settings.cornerStyle}
               motionFeel={settings.motionFeel}
+              layoutKey={glassLayoutKey}
               overlayRef={searchRef}
               onLaunch={(app) => handleLaunch(app.name, app.path)}
               onClose={() => setSearchOpen(false)}
@@ -1060,6 +1072,7 @@ export default function App() {
               refractionStrength={settings.refractionStrength}
               cornerStyle={settings.cornerStyle}
               motionFeel={settings.motionFeel}
+              layoutKey={glassLayoutKey}
               overlayRef={scanRef}
               onImport={(targetId, items) => {
                 appendItemsToTarget(targetId, items)
@@ -1076,9 +1089,10 @@ export default function App() {
         </AnimatePresence>
       </div>
 
-      {/* Bottom Floating Glass Dock (with gentle 240ms leave debounce for AutoHide) */}
+      {/* Bottom Floating Glass Dock (only updates hover state when autoHide is active -> 0 App rerenders on normal hover!) */}
       <motion.div
         onMouseEnter={() => {
+          if (!settings.autoHide) return
           if (leaveHideTimerRef.current) {
             window.clearTimeout(leaveHideTimerRef.current)
             leaveHideTimerRef.current = null
@@ -1086,6 +1100,7 @@ export default function App() {
           setDockHovered(true)
         }}
         onMouseLeave={() => {
+          if (!settings.autoHide) return
           leaveHideTimerRef.current = window.setTimeout(() => {
             setDockHovered(false)
           }, 240)
@@ -1094,7 +1109,11 @@ export default function App() {
           y: isDockHidden ? 115 : 0,
           opacity: isDockHidden ? 0 : 1,
         }}
-        transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+        transition={isDockHidden ? feel.fastExit : { type: 'spring', ...feel.spring }}
+        onAnimationComplete={() => {
+          if (settings.autoHide) pushInteractiveRectsNow()
+        }}
+        style={{ willChange: 'transform, opacity' }}
         className="pointer-events-auto"
       >
         <DockBar
@@ -1118,6 +1137,7 @@ export default function App() {
           showReflection={settings.showReflection}
           showTooltips={settings.showTooltips}
           layoutKey={glassLayoutKey}
+          paused={isDockHidden}
           dockRef={dockRef}
           onItemClick={handleDockItemClick}
           onItemContextMenu={handleItemContextMenu}
@@ -1140,7 +1160,7 @@ export default function App() {
             if (!settingsOpen) await maybeRefreshLiveBackdrop()
             setSettingsOpen((v) => !v)
           }}
-          registerGroupEl={registerGroupEl}
+          registerGroupCenter={registerGroupCenter}
         />
       </motion.div>
 
@@ -1151,6 +1171,7 @@ export default function App() {
             x={contextMenu.x}
             y={contextMenu.y}
             resolvedMode={resolvedMode}
+            motionFeel={settings.motionFeel}
             items={contextMenu.items}
             menuRef={menuRef}
             onClose={() => setContextMenu(null)}
@@ -1163,9 +1184,9 @@ export default function App() {
         {renameModal && (
           <motion.div
             initial={{ opacity: 0, scale: 0.92, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.94 }}
-            style={{ bottom: renameBottomPx }}
+            animate={{ opacity: 1, scale: 1, y: 0, transition: { type: 'spring', ...feel.spring } }}
+            exit={{ opacity: 0, scale: 0.95, y: 6, transition: feel.fastExit }}
+            style={{ bottom: renameBottomPx, willChange: 'transform, opacity' }}
             className="fixed z-50 w-72"
           >
             <LiquidGlassSurface

@@ -105,68 +105,65 @@ const SortableAppTile: React.FC<SortableAppTileProps> = ({
 
   return (
     <div ref={setNodeRef} style={style} {...attributes} {...listeners}>
-      <motion.button
-        type="button"
-        initial={staggered ? { opacity: 0, y: 12, scale: 0.92 } : false}
-        animate={{
-          opacity: 1,
-          y: 0,
-          scale: 1,
-          transition: staggered
-            ? { type: 'spring', ...springConfig, delay: Math.min(index * 0.02, 0.22) }
-            : { type: 'spring', ...springConfig },
-        }}
-        whileHover={{
-          y: -4,
-          scale: 1.06,
-          transition: { type: 'spring', ...springConfig, delay: 0 },
-        }}
-        whileTap={{
-          scale: 0.91,
-          transition: { type: 'spring', stiffness: 520, damping: 28, delay: 0 },
-        }}
-        onClick={(e) => {
-          e.stopPropagation()
-          onLaunch(app)
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault()
-          e.stopPropagation()
-          onContextMenu(e, app)
-        }}
-        title={`${app.name}\n${app.path}`}
-        className={`flex flex-col items-center justify-start w-[84px] px-1.5 py-2.5 rounded-2xl cursor-pointer transition-colors focus:outline-none ${
-          isLight ? 'hover:bg-slate-900/8' : 'hover:bg-white/12'
-        }`}
+      {/* Entrance stagger lives ONLY on outer wrapper so inner button hover/tap exit ALWAYS has delay: 0 */}
+      <motion.div
+        initial={staggered ? { opacity: 0, y: 12, scale: 0.94 } : false}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={
+          staggered
+            ? { type: 'spring', ...springConfig, delay: Math.min(index * 0.018, 0.2) }
+            : { duration: 0.14 }
+        }
       >
-        <div className="w-[46px] h-[46px] flex items-center justify-center mb-1.5">
-          {app.iconUrl ? (
-            <img
-              src={app.iconUrl}
-              alt={app.name}
-              draggable={false}
-              className="w-full h-full object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.34)]"
-            />
-          ) : (
-            <div
-              className={`w-11 h-11 rounded-xl border flex items-center justify-center ${
-                isLight
-                  ? 'bg-slate-900/8 border-slate-900/15 text-slate-700'
-                  : 'bg-white/15 border-white/20 text-white/85'
-              }`}
-            >
-              <AppWindow className="w-6 h-6" />
-            </div>
-          )}
-        </div>
-        <span
-          className={`w-full text-center text-[11.5px] leading-[1.3] line-clamp-2 break-words px-0.5 ${
-            isLight ? 'text-slate-800 font-medium' : 'text-white/92'
+        <motion.button
+          type="button"
+          whileHover={{ y: -4, scale: 1.06 }}
+          whileTap={{ scale: 0.91 }}
+          transition={{ type: 'spring', ...springConfig }}
+          style={{ willChange: 'transform' }}
+          onClick={(e) => {
+            e.stopPropagation()
+            onLaunch(app)
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            onContextMenu(e, app)
+          }}
+          title={`${app.name}\n${app.path}`}
+          className={`flex flex-col items-center justify-start w-[84px] px-1.5 py-2.5 rounded-2xl cursor-pointer transition-colors duration-150 focus:outline-none ${
+            isLight ? 'hover:bg-slate-900/8' : 'hover:bg-white/12'
           }`}
         >
-          {app.name}
-        </span>
-      </motion.button>
+          <div className="w-[46px] h-[46px] flex items-center justify-center mb-1.5">
+            {app.iconUrl ? (
+              <img
+                src={app.iconUrl}
+                alt={app.name}
+                draggable={false}
+                className="w-full h-full object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.34)]"
+              />
+            ) : (
+              <div
+                className={`w-11 h-11 rounded-xl border flex items-center justify-center ${
+                  isLight
+                    ? 'bg-slate-900/8 border-slate-900/15 text-slate-700'
+                    : 'bg-white/15 border-white/20 text-white/85'
+                }`}
+              >
+                <AppWindow className="w-6 h-6" />
+              </div>
+            )}
+          </div>
+          <span
+            className={`w-full text-center text-[11.5px] leading-[1.3] line-clamp-2 break-words px-0.5 ${
+              isLight ? 'text-slate-800 font-medium' : 'text-white/92'
+            }`}
+          >
+            {app.name}
+          </span>
+        </motion.button>
+      </motion.div>
     </div>
   )
 }
@@ -344,36 +341,37 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         ? 'w-[min(92vw,960px)]'
         : 'w-[min(94vw,1260px)]'
 
-  // Choose drawer motion variant (blur-bloom avoids outer filter:blur to prevent WebView2 glass flicker)
+  // Apple HIG asymmetric choreography: expressive spring enter + crisp fast exit
   const getDrawerMotion = () => {
     switch (drawerAnimation) {
       case 'smooth-slide':
         return {
-          initial: { opacity: 0, y: 28, scale: 0.985 },
-          animate: { opacity: 1, y: 0, scale: 1 },
-          exit: { opacity: 0, y: 20, scale: 0.985 },
-          transition: { type: 'spring' as const, ...feel.spring },
+          initial: { opacity: 0, y: 26, scale: 0.985 },
+          animate: { opacity: 1, y: 0, scale: 1, transition: { type: 'spring' as const, ...feel.spring } },
+          exit: { opacity: 0, y: 14, scale: 0.985, transition: feel.fastExit },
         }
       case 'blur-bloom':
         return {
-          initial: { opacity: 0, y: 12, scale: 0.93 },
-          animate: { opacity: 1, y: 0, scale: 1 },
-          exit: { opacity: 0, y: 8, scale: 0.95 },
-          transition: { duration: 0.28, ease: [0.16, 1, 0.3, 1] as const },
+          initial: { opacity: 0, y: 10, scale: 0.94 },
+          animate: {
+            opacity: 1,
+            y: 0,
+            scale: 1,
+            transition: { duration: 0.24, ease: [0.16, 1, 0.3, 1] as const },
+          },
+          exit: { opacity: 0, y: 6, scale: 0.96, transition: feel.fastExit },
         }
       case 'snappy-fade':
         return {
           initial: { opacity: 0, y: 6, scale: 0.985 },
-          animate: { opacity: 1, y: 0, scale: 1 },
-          exit: { opacity: 0, y: 4, scale: 0.985 },
-          transition: { duration: 0.13, ease: 'easeOut' as const },
+          animate: { opacity: 1, y: 0, scale: 1, transition: { duration: 0.12, ease: 'easeOut' as const } },
+          exit: { opacity: 0, y: 4, scale: 0.985, transition: { duration: 0.08, ease: 'easeIn' as const } },
         }
       default: // liquid-pop
         return {
-          initial: { opacity: 0, y: 20, scale: 0.86 },
-          animate: { opacity: 1, y: 0, scale: 1 },
-          exit: { opacity: 0, y: 14, scale: 0.9 },
-          transition: { type: 'spring' as const, ...feel.spring },
+          initial: { opacity: 0, y: 18, scale: 0.88 },
+          animate: { opacity: 1, y: 0, scale: 1, transition: { type: 'spring' as const, ...feel.spring } },
+          exit: { opacity: 0, y: 10, scale: 0.93, transition: feel.fastExit },
         }
     }
   }
@@ -385,12 +383,12 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
       initial={drawerMotion.initial}
       animate={drawerMotion.animate}
       exit={drawerMotion.exit}
-      transition={drawerMotion.transition}
       style={{
         transformOrigin:
           drawerAnimation === 'liquid-pop' ? `${pointerLeft}px bottom` : 'center bottom',
+        willChange: 'transform, opacity',
       }}
-      className={`pointer-events-auto relative transition-[width] duration-300 ${maxWidthClass}`}
+      className={`pointer-events-auto relative ${maxWidthClass}`}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault()
@@ -424,7 +422,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         refractionStrength={refractionStrength}
         roundedClass={roundedClass}
         layoutKey={layoutKey}
-        className={`transition-all duration-200 ${
+        className={`transition-shadow duration-200 ${
           dragOver ? 'ring-2 ring-sky-400 shadow-[0_0_32px_rgba(56,189,248,0.42)]' : ''
         }`}
         contentClassName="px-5 pt-3.5 pb-4"
@@ -599,24 +597,37 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
           </div>
         </div>
 
-        {/* Apps Grid (inner-only optical rack-focus blur in blur-bloom mode -> zero WebView2 outer glass flicker!) */}
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={group.id}
-            initial={
-              drawerAnimation === 'blur-bloom'
-                ? { opacity: 0, y: 6, filter: 'blur(5px)' }
-                : { opacity: 0, y: 5 }
-            }
-            animate={
-              drawerAnimation === 'blur-bloom'
-                ? { opacity: 1, y: 0, filter: 'blur(0px)' }
-                : { opacity: 1, y: 0 }
-            }
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: drawerAnimation === 'blur-bloom' ? 0.22 : 0.14, ease: 'easeOut' }}
-            className="max-h-[300px] overflow-y-auto glass-scroll pr-1"
-          >
+        {/* Apps Grid: mode="popLayout" eliminates blank switching hole; pure-GPU bloom veil replaces per-frame filter:blur */}
+        <div className="relative">
+          {drawerAnimation === 'blur-bloom' && (
+            <motion.div
+              key={`bloom-veil-${group.id}`}
+              aria-hidden="true"
+              initial={{ opacity: 0.28 }}
+              animate={{ opacity: 0 }}
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+              className="pointer-events-none absolute inset-0 z-20 rounded-2xl"
+              style={{
+                background: isLight
+                  ? 'radial-gradient(circle at 50% 45%, rgba(255,255,255,0.85), rgba(255,255,255,0.2))'
+                  : 'radial-gradient(circle at 50% 45%, rgba(186,230,253,0.28), rgba(15,23,42,0.1))',
+              }}
+            />
+          )}
+
+          <AnimatePresence mode="popLayout" initial={false}>
+            <motion.div
+              key={group.id}
+              initial={
+                drawerAnimation === 'blur-bloom'
+                  ? { opacity: 0, scale: 0.96, y: 6 }
+                  : { opacity: 0, y: 6 }
+              }
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4, transition: { duration: 0.08, ease: 'easeIn' } }}
+              transition={{ duration: drawerAnimation === 'blur-bloom' ? 0.2 : 0.14, ease: [0.22, 1, 0.36, 1] }}
+              className="max-h-[300px] overflow-y-auto glass-scroll pr-1"
+            >
             <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}
@@ -722,8 +733,9 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
                 </div>
               </SortableContext>
             </DndContext>
-          </motion.div>
-        </AnimatePresence>
+            </motion.div>
+          </AnimatePresence>
+        </div>
 
         {/* Drag-and-drop halo */}
         <AnimatePresence>
@@ -742,11 +754,12 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         </AnimatePresence>
       </LiquidGlassSurface>
 
-      {/* Precision SVG downward pointer arrow (▼) with material-matched V-edge specular highlight */}
+      {/* Precision SVG downward pointer arrow (▼) with GPU layer & snappy pointerSpring */}
       <motion.div
         initial={false}
         animate={{ x: pointerLeft - 10 }}
-        transition={{ type: 'spring', ...feel.spring }}
+        transition={{ type: 'spring', ...feel.pointerSpring }}
+        style={{ willChange: 'transform' }}
         className="pointer-events-none relative h-[10px] w-[20px] -mt-[0.5px]"
       >
         <svg
@@ -778,14 +791,13 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
             <motion.div
               ref={addMenuRef}
               initial={{ opacity: 0, scale: 0.92, y: 6 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.92, y: 4 }}
-              transition={{ type: 'spring', ...feel.spring }}
-              style={{ left: addMenuPos.left, top: addMenuPos.top }}
-              className={`fixed z-50 w-46 p-1.5 rounded-2xl shadow-2xl backdrop-blur-2xl border ${
+              animate={{ opacity: 1, scale: 1, y: 0, transition: { type: 'spring', ...feel.pointerSpring } }}
+              exit={{ opacity: 0, scale: 0.94, y: 4, transition: feel.fastExit }}
+              style={{ left: addMenuPos.left, top: addMenuPos.top, willChange: 'transform, opacity' }}
+              className={`fixed z-50 w-46 p-1.5 rounded-2xl shadow-2xl border ${
                 isLight
-                  ? 'bg-white/94 border-white/90 text-slate-800'
-                  : 'bg-slate-900/92 border-white/20 text-white/95'
+                  ? 'bg-white/96 border-slate-900/12 text-slate-800'
+                  : 'bg-slate-900/95 border-white/20 text-white/95'
               }`}
             >
               <button

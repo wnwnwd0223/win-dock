@@ -29,6 +29,7 @@ interface ScanImportOverlayProps {
   refractionStrength: number
   cornerStyle: CornerStyle
   motionFeel: MotionFeel
+  layoutKey?: string | number
   overlayRef: React.RefObject<HTMLDivElement | null>
   onImport: (targetGroupId: string | null, items: DockAppItem[]) => void
   onClose: () => void
@@ -48,6 +49,7 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
   refractionStrength,
   cornerStyle,
   motionFeel,
+  layoutKey,
   overlayRef,
   onImport,
   onClose,
@@ -121,10 +123,10 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 20, scale: 0.94 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 12, scale: 0.95 }}
-      transition={{ type: 'spring', ...feel.spring }}
+      initial={{ opacity: 0, y: 18, scale: 0.95 }}
+      animate={{ opacity: 1, y: 0, scale: 1, transition: { type: 'spring', ...feel.spring } }}
+      exit={{ opacity: 0, y: 10, scale: 0.96, transition: feel.fastExit }}
+      style={{ willChange: 'transform, opacity' }}
       className="pointer-events-auto w-[min(92vw,680px)]"
     >
       <LiquidGlassSurface
@@ -138,6 +140,7 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
         blurStrength={blurStrength}
         refractionStrength={refractionStrength}
         roundedClass={roundedClass}
+        layoutKey={layoutKey}
         contentClassName="p-4"
       >
         <div className="flex items-center justify-between mb-3">
@@ -219,7 +222,7 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
                     disabled={alreadyExists}
                     title={`${item.name} (${item.source})\n${item.path}`}
                     onClick={() => togglePath(item.path)}
-                    className={`relative flex items-center gap-2 p-2 rounded-xl border text-left transition-all ${
+                    className={`relative flex items-center gap-2 p-2 rounded-xl border text-left transition-colors duration-150 ${
                       alreadyExists
                         ? isLight
                           ? 'border-slate-900/6 bg-slate-900/5 opacity-55 cursor-not-allowed'
