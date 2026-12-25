@@ -19,11 +19,16 @@ public partial class App : System.Windows.Application
         _ownsMutex = createdNew;
         if (!createdNew)
         {
-            // Ask existing instance to surface cleanly
             Win32Interop.PostMessage(Win32Interop.HWND_BROADCAST, Win32Interop.WM_SHOW_EXISTING, IntPtr.Zero, IntPtr.Zero);
             Shutdown();
             return;
         }
+
+        // Allow Windows shutdown / restart / logoff without blocking
+        SessionEnding += (_, _) =>
+        {
+            _mainWindow?.ForceExitFromSystem();
+        };
 
         bool isDev = Array.Exists(e.Args, a => a.Equals("--dev", StringComparison.OrdinalIgnoreCase)) ||
                      Environment.GetEnvironmentVariable("GLASSDOCK_DEV") == "1";

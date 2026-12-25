@@ -182,42 +182,42 @@ export function getPointerStyle(
   material: GlassMaterial,
   resolvedMode: ResolvedColorMode,
   opacity: number
-): { background: string; borderShadow: string } {
+): { background: string; edgeStroke: string } {
   const isLight = resolvedMode === 'light'
   const a = Math.max(0.42, Math.min(0.95, opacity + 0.12))
 
   if (material === 'obsidian-ceramic') {
     return isLight
-      ? { background: `rgba(246, 248, 252, ${Math.min(0.96, a + 0.1)})`, borderShadow: '1px 1px 0 0 rgba(15,23,42,0.12)' }
-      : { background: `rgba(18, 20, 24, ${Math.min(0.96, a + 0.1)})`, borderShadow: '1px 1px 0 0 rgba(255,255,255,0.2)' }
+      ? { background: `rgba(246, 248, 252, ${Math.min(0.96, a + 0.1)})`, edgeStroke: 'rgba(15, 23, 42, 0.16)' }
+      : { background: `rgba(18, 20, 24, ${Math.min(0.96, a + 0.1)})`, edgeStroke: 'rgba(255, 255, 255, 0.22)' }
   }
 
   if (material === 'crystal-clear') {
     return isLight
-      ? { background: `rgba(255, 255, 255, ${Math.max(0.45, opacity * 0.72)})`, borderShadow: '1px 1px 0 0 rgba(255,255,255,0.92)' }
-      : { background: `rgba(28, 36, 52, ${Math.max(0.46, opacity * 0.74)})`, borderShadow: '1px 1px 0 0 rgba(255,255,255,0.42)' }
+      ? { background: `rgba(255, 255, 255, ${Math.max(0.44, opacity * 0.68)})`, edgeStroke: 'rgba(255, 255, 255, 0.92)' }
+      : { background: `rgba(22, 30, 46, ${Math.max(0.4, opacity * 0.65)})`, edgeStroke: 'rgba(255, 255, 255, 0.52)' }
   }
 
   if (material === 'aurora-prism') {
     return isLight
-      ? { background: `rgba(232, 236, 255, ${a})`, borderShadow: '1px 1px 0 0 rgba(255,255,255,0.85)' }
-      : { background: `rgba(34, 28, 58, ${a})`, borderShadow: '1px 1px 0 0 rgba(196,181,253,0.4)' }
+      ? { background: `rgba(236, 238, 255, ${a})`, edgeStroke: 'rgba(167, 139, 250, 0.5)' }
+      : { background: `rgba(34, 24, 58, ${a})`, edgeStroke: 'rgba(216, 180, 254, 0.55)' }
   }
 
   if (material === 'mica-silk') {
     return isLight
-      ? { background: `rgba(240, 244, 250, ${a})`, borderShadow: '1px 1px 0 0 rgba(255,255,255,0.75)' }
-      : { background: `rgba(26, 30, 42, ${a})`, borderShadow: '1px 1px 0 0 rgba(255,255,255,0.18)' }
+      ? { background: `rgba(240, 244, 250, ${a})`, edgeStroke: 'rgba(15, 23, 42, 0.12)' }
+      : { background: `rgba(26, 30, 42, ${a})`, edgeStroke: 'rgba(255, 255, 255, 0.2)' }
   }
 
   if (material === 'frosted-acrylic') {
     return isLight
-      ? { background: `rgba(244, 246, 250, ${a})`, borderShadow: '1px 1px 0 0 rgba(255,255,255,0.78)' }
-      : { background: `rgba(22, 24, 30, ${a})`, borderShadow: '1px 1px 0 0 rgba(255,255,255,0.16)' }
+      ? { background: `rgba(244, 246, 250, ${a})`, edgeStroke: 'rgba(15, 23, 42, 0.12)' }
+      : { background: `rgba(22, 24, 30, ${a})`, edgeStroke: 'rgba(255, 255, 255, 0.18)' }
   }
 
   // liquid-glass default
   return isLight
-    ? { background: `rgba(242, 248, 255, ${a})`, borderShadow: '1px 1px 0 0 rgba(255,255,255,0.85)' }
-    : { background: `rgba(22, 28, 42, ${a})`, borderShadow: '1px 1px 0 0 rgba(255,255,255,0.32)' }
+    ? { background: `rgba(242, 248, 255, ${a})`, edgeStroke: 'rgba(255, 255, 255, 0.9)' }
+    : { background: `rgba(22, 28, 42, ${a})`, edgeStroke: 'rgba(186, 230, 253, 0.36)' }
 }

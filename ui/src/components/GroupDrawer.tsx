@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   DndContext,
@@ -57,6 +58,8 @@ interface GroupDrawerProps {
   motionFeel: MotionFeel
   drawerRef: React.RefObject<HTMLDivElement | null>
   addMenuRef: React.RefObject<HTMLDivElement | null>
+  layoutKey?: string | number
+  onSyncRects: () => void
   onClose: () => void
   onLaunchApp: (app: DockAppItem) => void
   onRenameGroup: (groupId: string, newName: string) => void
@@ -184,6 +187,8 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
   motionFeel,
   drawerRef,
   addMenuRef,
+  layoutKey,
+  onSyncRects,
   onClose,
   onLaunchApp,
   onRenameGroup,
@@ -220,13 +225,17 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
   })
   const inputRef = useRef<HTMLInputElement | null>(null)
   const editWrapRef = useRef<HTMLDivElement | null>(null)
+  const addBtnRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
-    setDraftName(group.name)
     setEditing(false)
     setAddMenuPos(null)
     setConfirmDelete(false)
-  }, [group.id, group.name])
+  }, [group.id])
+
+  useEffect(() => {
+    setDraftName(group.name)
+  }, [group.name])
 
   useEffect(() => {
     if (!confirmDelete) return
@@ -241,32 +250,44 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
     }
   }, [editing])
 
-  // Close floating add popover on outside pointerdown
   useEffect(() => {
     if (!addMenuPos) return
     const onDown = (e: PointerEvent) => {
-      if (addMenuRef.current && addMenuRef.current.contains(e.target as Node)) return
+      const target = e.target as Node
+      if (addMenuRef.current?.contains(target)) return
+      if (addBtnRef.current?.contains(target)) return
       setAddMenuPos(null)
     }
     window.addEventListener('pointerdown', onDown, true)
     return () => window.removeEventListener('pointerdown', onDown, true)
   }, [addMenuPos, addMenuRef])
 
-  // Synchronous layout measurement so Frame 0 pointer arrow NEVER flies from the right edge
   useLayoutEffect(() => {
+    onSyncRects()
+    const raf = requestAnimationFrame(onSyncRects)
+    return () => cancelAnimationFrame(raf)
+  }, [addMenuPos, onSyncRects])
+
+  useLayoutEffect(() => {
+    const el = drawerRef.current
+    if (!el) return
     const updateBounds = () => {
-      const el = drawerRef.current
-      if (!el) return
-      const r = el.getBoundingClientRect()
-      if (r.width > 10) {
-        setDrawerBounds({ left: r.left, width: r.width })
+      const w = el.offsetWidth || el.getBoundingClientRect().width
+      if (w > 10) {
+        const left = (window.innerWidth - w) / 2
+        setDrawerBounds((prev) =>
+          Math.abs(prev.left - left) < 0.5 && Math.abs(prev.width - w) < 0.5
+            ? prev
+            : { left, width: w }
+        )
       }
     }
     updateBounds()
-    const raf = requestAnimationFrame(updateBounds)
+    const ro = new ResizeObserver(updateBounds)
+    ro.observe(el)
     window.addEventListener('resize', updateBounds)
     return () => {
-      cancelAnimationFrame(raf)
+      ro.disconnect()
       window.removeEventListener('resize', updateBounds)
     }
   }, [drawerRef, group.id, apps.length, anchorCenterX])
@@ -402,6 +423,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         blurStrength={blurStrength}
         refractionStrength={refractionStrength}
         roundedClass={roundedClass}
+        layoutKey={layoutKey}
         className={`transition-all duration-200 ${
           dragOver ? 'ring-2 ring-sky-400 shadow-[0_0_32px_rgba(56,189,248,0.42)]' : ''
         }`}
@@ -427,6 +449,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') commitRename()
                     if (e.key === 'Escape') {
+                      e.stopPropagation()
                       setDraftName(group.name)
                       setEditing(false)
                     }
@@ -443,6 +466,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
                       key={colorKey}
                       type="button"
                       title={GROUP_COLOR_MAP[colorKey].label}
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => onChangeGroupColor(group.id, colorKey)}
                       className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
                         (group.groupColor || 'amber') === colorKey
@@ -512,7 +536,8 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
 
             <button
               type="button"
-              onClick={() => setEditing((v) => !v)}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => (editing ? commitRename() : setEditing(true))}
               title="编辑分组名称与颜色"
               className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
                 editing
@@ -574,14 +599,22 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
           </div>
         </div>
 
-        {/* Apps Grid */}
+        {/* Apps Grid (inner-only optical rack-focus blur in blur-bloom mode -> zero WebView2 outer glass flicker!) */}
         <AnimatePresence mode="wait">
           <motion.div
             key={group.id}
-            initial={{ opacity: 0, y: 5 }}
-            animate={{ opacity: 1, y: 0 }}
+            initial={
+              drawerAnimation === 'blur-bloom'
+                ? { opacity: 0, y: 6, filter: 'blur(5px)' }
+                : { opacity: 0, y: 5 }
+            }
+            animate={
+              drawerAnimation === 'blur-bloom'
+                ? { opacity: 1, y: 0, filter: 'blur(0px)' }
+                : { opacity: 1, y: 0 }
+            }
             exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.14, ease: 'easeOut' }}
+            transition={{ duration: drawerAnimation === 'blur-bloom' ? 0.22 : 0.14, ease: 'easeOut' }}
             className="max-h-[300px] overflow-y-auto glass-scroll pr-1"
           >
             <DndContext
@@ -604,8 +637,9 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
                     />
                   ))}
 
-                  {/* Dashed "+ 添加" Tile (opens fixed viewport-safe popover outside overflow clip!) */}
+                  {/* Dashed "+ 添加" Tile (opens portal menu completely outside overflow & transform!) */}
                   <motion.button
+                    ref={addBtnRef}
                     type="button"
                     whileHover={{ y: -3, scale: 1.05, transition: { type: 'spring', ...feel.spring, delay: 0 } }}
                     whileTap={{ scale: 0.92, transition: { delay: 0 } }}
@@ -655,7 +689,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
                               : 'bg-white/10 hover:bg-white/18 text-white/85'
                           }`}
                         >
-                          <FilePlus2 className="w-3.5 h-3.5 text-sky-400" />
+                          <FilePlus2 className={`w-3.5 h-3.5 ${isLight ? 'text-sky-600' : 'text-sky-400'}`} />
                           <span>选程序/文件</span>
                         </button>
                         <button
@@ -679,7 +713,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
                               : 'bg-white/10 hover:bg-white/18 text-white/85'
                           }`}
                         >
-                          <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+                          <Sparkles className={`w-3.5 h-3.5 ${isLight ? 'text-violet-600' : 'text-violet-400'}`} />
                           <span>扫描快捷方式</span>
                         </button>
                       </div>
@@ -708,83 +742,96 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         </AnimatePresence>
       </LiquidGlassSurface>
 
-      {/* Clean non-overlapping downward pointer triangle (▼) with initial={false} so it never flies on Frame 0 */}
+      {/* Precision SVG downward pointer arrow (▼) with material-matched V-edge specular highlight */}
       <motion.div
         initial={false}
         animate={{ x: pointerLeft - 10 }}
         transition={{ type: 'spring', ...feel.spring }}
-        className="pointer-events-none relative h-[9px] w-[20px] -mt-[0.5px]"
+        className="pointer-events-none relative h-[10px] w-[20px] -mt-[0.5px]"
       >
-        <div
-          className="w-[18px] h-[9px] mx-auto transition-colors duration-300"
+        <svg
+          width="20"
+          height="10"
+          viewBox="0 0 20 10"
+          className="block overflow-visible"
           style={{
-            background: pointerStyle.background,
-            clipPath: 'polygon(0 0, 100% 0, 50% 100%)',
             filter: isLight
-              ? 'drop-shadow(0 2px 3px rgba(15,23,42,0.16))'
+              ? 'drop-shadow(0 2px 3px rgba(15,23,42,0.14))'
               : 'drop-shadow(0 2px 4px rgba(0,0,0,0.45))',
           }}
-        />
+        >
+          <polygon points="0,0 20,0 10,9.5" fill={pointerStyle.background} />
+          <polyline
+            points="0.8,0.2 10,9.2 19.2,0.2"
+            fill="none"
+            stroke={pointerStyle.edgeStroke}
+            strokeWidth="1.15"
+            strokeLinejoin="round"
+          />
+        </svg>
       </motion.div>
 
-      {/* Fixed viewport-safe "+ 添加" menu — completely outside overflow-y-auto so it is NEVER clipped! */}
-      <AnimatePresence>
-        {addMenuPos && (
-          <motion.div
-            ref={addMenuRef}
-            initial={{ opacity: 0, scale: 0.92, y: 6 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.92, y: 4 }}
-            transition={{ type: 'spring', ...feel.spring }}
-            style={{ left: addMenuPos.left, top: addMenuPos.top }}
-            className={`fixed z-50 w-46 p-1.5 rounded-2xl shadow-2xl backdrop-blur-2xl border ${
-              isLight
-                ? 'bg-white/94 border-white/90 text-slate-800'
-                : 'bg-slate-900/92 border-white/20 text-white/95'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setAddMenuPos(null)
-                onPickFiles(group.id)
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] cursor-pointer transition-colors ${
-                isLight ? 'hover:bg-slate-900/8' : 'hover:bg-white/12'
+      {/* Portal-mounted "+ 添加" menu — immune to parent transform & overflow clipping */}
+      {createPortal(
+        <AnimatePresence>
+          {addMenuPos && (
+            <motion.div
+              ref={addMenuRef}
+              initial={{ opacity: 0, scale: 0.92, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.92, y: 4 }}
+              transition={{ type: 'spring', ...feel.spring }}
+              style={{ left: addMenuPos.left, top: addMenuPos.top }}
+              className={`fixed z-50 w-46 p-1.5 rounded-2xl shadow-2xl backdrop-blur-2xl border ${
+                isLight
+                  ? 'bg-white/94 border-white/90 text-slate-800'
+                  : 'bg-slate-900/92 border-white/20 text-white/95'
               }`}
             >
-              <FilePlus2 className="w-4 h-4 text-sky-500" />
-              <span>添加程序 / 文件</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAddMenuPos(null)
-                onPickFolder(group.id)
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] cursor-pointer transition-colors ${
-                isLight ? 'hover:bg-slate-900/8' : 'hover:bg-white/12'
-              }`}
-            >
-              <FolderOpen className={`w-4 h-4 ${isLight ? 'text-amber-600' : 'text-amber-400'}`} />
-              <span>添加文件夹</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAddMenuPos(null)
-                onOpenScanImport(group.id)
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] cursor-pointer transition-colors ${
-                isLight ? 'hover:bg-slate-900/8' : 'hover:bg-white/12'
-              }`}
-            >
-              <Sparkles className="w-4 h-4 text-violet-400" />
-              <span>扫描快捷方式导入</span>
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddMenuPos(null)
+                  onPickFiles(group.id)
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] cursor-pointer transition-colors ${
+                  isLight ? 'hover:bg-slate-900/8' : 'hover:bg-white/12'
+                }`}
+              >
+                <FilePlus2 className={`w-4 h-4 ${isLight ? 'text-sky-600' : 'text-sky-400'}`} />
+                <span>添加程序 / 文件</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddMenuPos(null)
+                  onPickFolder(group.id)
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] cursor-pointer transition-colors ${
+                  isLight ? 'hover:bg-slate-900/8' : 'hover:bg-white/12'
+                }`}
+              >
+                <FolderOpen className={`w-4 h-4 ${isLight ? 'text-amber-600' : 'text-amber-400'}`} />
+                <span>添加文件夹</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddMenuPos(null)
+                  onOpenScanImport(group.id)
+                }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] cursor-pointer transition-colors ${
+                  isLight ? 'hover:bg-slate-900/8' : 'hover:bg-white/12'
+                }`}
+              >
+                <Sparkles className={`w-4 h-4 ${isLight ? 'text-violet-600' : 'text-violet-400'}`} />
+                <span>扫描快捷方式导入</span>
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body
+      )}
     </motion.div>
   )
 }

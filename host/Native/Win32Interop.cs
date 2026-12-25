@@ -22,6 +22,8 @@ public static class Win32Interop
     public const uint MOD_ALT = 0x0001;
     public const uint MOD_NOREPEAT = 0x4000;
     public const uint VK_SPACE = 0x20;
+    public const uint GA_ROOT = 2;
+    public const uint GA_ROOTOWNER = 3;
 
     public static readonly IntPtr HWND_BROADCAST = new(0xffff);
     public static readonly int WM_SHOW_EXISTING = RegisterWindowMessage("GlassDock_ShowExistingInstance_V1");
@@ -63,6 +65,12 @@ public static class Win32Interop
 
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmFlush();
 
     [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int vKey);

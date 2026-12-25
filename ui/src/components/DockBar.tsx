@@ -30,7 +30,8 @@ import type {
 } from '../types/dock'
 import { getCornerRadiusClass, getMotionFeel } from '../theme/designTokens'
 import { LiquidGlassSurface } from './LiquidGlassSurface'
-import { GroupFolderIcon } from './GroupFolderIcon'
+import { GroupFolderIcon, GROUP_COLOR_MAP } from './GroupFolderIcon'
+import type { GroupColor } from '../types/dock'
 
 interface DockBarProps {
   items: DockEntry[]
@@ -52,6 +53,7 @@ interface DockBarProps {
   motionFeel: MotionFeel
   showReflection: boolean
   showTooltips: boolean
+  layoutKey?: string | number
   dockRef: React.RefObject<HTMLDivElement | null>
   onItemClick: (entry: DockEntry, buttonEl: HTMLElement) => void
   onItemContextMenu: (e: React.MouseEvent, entry: DockEntry) => void
@@ -139,7 +141,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = ({
   const liftSync = useTransform(distance, (d) => {
     const ratio = Math.min(1, Math.abs(d) / spread)
     const bell = Math.cos(ratio * Math.PI * 0.5)
-    return -10 * bell * bell
+    return -4 * bell * bell
   })
   const waveLiftY = useSpring(liftSync, feel.dockSpring)
 
@@ -273,8 +275,12 @@ const SortableDockItem: React.FC<SortableDockItemProps> = ({
     )
   }
 
-  // Hide hover tooltips if an overlay is open directly above to avoid ugly overlap
   const showFloatingTooltip = showTooltips && hovered && !isDragging && !isSortingDock && !hasOpenOverlay
+  const tooltipTopPx = isWave
+    ? -(maxSize - baseSize + 36)
+    : -(Math.round(baseSize * 0.14) + 34)
+  const groupDotColor =
+    GROUP_COLOR_MAP[(entry.groupColor as GroupColor) in GROUP_COLOR_MAP ? (entry.groupColor as GroupColor) : 'amber'].dot
 
   return (
     <div style={sortableStyle} className="relative flex flex-col items-center justify-end">
@@ -286,8 +292,8 @@ const SortableDockItem: React.FC<SortableDockItemProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 4, scale: 0.92 }}
             transition={{ type: 'spring', stiffness: 460, damping: 28 }}
-            style={{ top: -(Math.round(baseSize * 0.55) + 22) }}
-            className={`pointer-events-none absolute whitespace-nowrap rounded-full px-2.5 py-1 text-[11.5px] font-medium tracking-wide shadow-lg backdrop-blur-xl ${
+            style={{ top: tooltipTopPx }}
+            className={`pointer-events-none absolute z-30 whitespace-nowrap rounded-full px-2.5 py-1 text-[11.5px] font-medium tracking-wide shadow-lg backdrop-blur-xl ${
               isLight
                 ? 'bg-white/92 text-slate-800 border border-white/90'
                 : 'bg-slate-900/88 text-white/95 border border-white/20'
@@ -380,23 +386,22 @@ const SortableDockItem: React.FC<SortableDockItemProps> = ({
         </motion.button>
       </div>
 
-      {/* True upright-masked mirrored reflection of the icon BOTTOM edge */}
+      {/* True upright-masked mirrored reflection of the icon BOTTOM edge (marginTop=0 so scaleY(-1) brings bottom 8px into [0,8]!) */}
       {showReflection && (
         <div
           aria-hidden="true"
           className="pointer-events-none relative h-[8px] -mt-[1px] overflow-hidden transition-opacity duration-200"
           style={{
             width: Math.round(baseSize * 0.84),
-            opacity: hovered ? 0.16 : 0.34,
-            maskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.72) 0%, transparent 100%)',
-            WebkitMaskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.72) 0%, transparent 100%)',
+            opacity: hovered ? 0.16 : 0.36,
+            maskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.75) 0%, transparent 100%)',
+            WebkitMaskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.75) 0%, transparent 100%)',
           }}
         >
           <div
             className="w-full flex items-end justify-center"
             style={{
               height: Math.round(baseSize * 0.72),
-              marginTop: -(Math.round(baseSize * 0.72) - 8),
               transform: 'scaleY(-1)',
               filter: 'blur(1.2px)',
             }}
@@ -410,13 +415,15 @@ const SortableDockItem: React.FC<SortableDockItemProps> = ({
               />
             ) : (
               <div
-                className="w-[75%] h-[8px] rounded-full"
+                className="w-[74%] h-[9px] rounded-full"
                 style={{
                   background:
                     entry.type === 'search'
-                      ? 'rgba(249, 115, 22, 0.7)'
+                      ? isActive
+                        ? 'rgba(56, 189, 248, 0.85)'
+                        : 'rgba(249, 115, 22, 0.82)'
                       : entry.type === 'group'
-                        ? 'rgba(251, 191, 36, 0.7)'
+                        ? groupDotColor
                         : isLight
                           ? 'rgba(100, 116, 139, 0.45)'
                           : 'rgba(255, 255, 255, 0.45)',
@@ -465,6 +472,7 @@ export const DockBar: React.FC<DockBarProps> = ({
   motionFeel,
   showReflection,
   showTooltips,
+  layoutKey,
   dockRef,
   onItemClick,
   onItemContextMenu,
@@ -535,6 +543,7 @@ export const DockBar: React.FC<DockBarProps> = ({
         blurStrength={blurStrength}
         refractionStrength={refractionStrength}
         roundedClass={roundedClass}
+        layoutKey={layoutKey}
         allowOverflow
         className={`transition-shadow duration-200 ${
           dragFileOverDock ? 'ring-2 ring-sky-400/90 shadow-[0_0_28px_rgba(56,189,248,0.45)]' : ''

@@ -198,6 +198,7 @@ export default function App() {
       })
       window.setTimeout(() => {
         if (addedCount > 0) showToast(`已添加 ${addedCount} 个项目`)
+        else showToast('项目已存在，无需重复添加')
       }, 20)
     },
     [persistConfig, showToast]
@@ -239,6 +240,7 @@ export default function App() {
       setSettingsOpen(false)
       setScanTargetGroupId(undefined)
       setContextMenu(null)
+      setRenameModal(null)
       setSearchOpen((prev) => {
         if (!prev) maybeRefreshLiveBackdrop()
         return !prev
@@ -325,64 +327,64 @@ export default function App() {
     config?.settings.autoHide && !edgeHovered && !dockHovered && !hasOpenOverlay
   )
 
-  // Signature-cached interactive rect reporting (skips redundant IPC when stationary!)
-  useLayoutEffect(() => {
-    const pushRects = () => {
-      const rects: InteractiveRect[] = []
-      const addEl = (el: HTMLElement | null, padX = 0, padTop = 0, padBottom = 0) => {
-        if (!el) return
-        const r = el.getBoundingClientRect()
-        if (r.width <= 0 || r.height <= 0) return
-        rects.push({
-          x: Math.round(r.left - padX),
-          y: Math.round(r.top - padTop),
-          width: Math.round(r.width + padX * 2),
-          height: Math.round(r.height + padTop + padBottom),
-        })
-      }
-
-      if (!isDockHidden) {
-        addEl(dockRef.current, 16, 48, 18)
-      }
-      addEl(drawerRef.current, 6, 6, 16)
-      addEl(addMenuRef.current, 4, 4, 4)
-      addEl(searchRef.current, 6, 6, 6)
-      addEl(settingsRef.current, 6, 6, 6)
-      addEl(scanRef.current, 6, 6, 6)
-      addEl(menuRef.current, 4, 4, 4)
-      addEl(renameRef.current, 4, 4, 4)
-
-      const sig = `${hasOpenOverlay ? 1 : 0}|${rects
-        .map((r) => `${r.x},${r.y},${r.width},${r.height}`)
-        .join(';')}`
-      if (sig === lastRectSigRef.current) return
-      lastRectSigRef.current = sig
-      hostBridge.setInteractiveRects(rects, hasOpenOverlay)
+  const pushInteractiveRectsNow = useCallback(() => {
+    const rects: InteractiveRect[] = []
+    const addEl = (el: HTMLElement | null, padX = 0, padTop = 0, padBottom = 0) => {
+      if (!el) return
+      const r = el.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) return
+      rects.push({
+        x: Math.round(r.left - padX),
+        y: Math.round(r.top - padTop),
+        width: Math.round(r.width + padX * 2),
+        height: Math.round(r.height + padTop + padBottom),
+      })
     }
 
-    pushRects()
-    const ro = new ResizeObserver(pushRects)
+    if (!isDockHidden) {
+      addEl(dockRef.current, 16, 48, 18)
+    }
+    addEl(drawerRef.current, 6, 6, 16)
+    addEl(addMenuRef.current, 4, 4, 4)
+    addEl(searchRef.current, 6, 6, 6)
+    addEl(settingsRef.current, 6, 6, 6)
+    addEl(scanRef.current, 6, 6, 6)
+    addEl(menuRef.current, 4, 4, 4)
+    addEl(renameRef.current, 4, 4, 4)
+
+    const sig = `${hasOpenOverlay ? 1 : 0}|${rects
+      .map((r) => `${r.x},${r.y},${r.width},${r.height}`)
+      .join(';')}`
+    if (sig === lastRectSigRef.current) return
+    lastRectSigRef.current = sig
+    hostBridge.setInteractiveRects(rects, hasOpenOverlay)
+  }, [hasOpenOverlay, isDockHidden])
+
+  useLayoutEffect(() => {
+    pushInteractiveRectsNow()
+    const raf = requestAnimationFrame(pushInteractiveRectsNow)
+    const ro = new ResizeObserver(pushInteractiveRectsNow)
     if (dockRef.current) ro.observe(dockRef.current)
     if (drawerRef.current) ro.observe(drawerRef.current)
     if (settingsRef.current) ro.observe(settingsRef.current)
     if (searchRef.current) ro.observe(searchRef.current)
     if (scanRef.current) ro.observe(scanRef.current)
 
-    const settle1 = window.setTimeout(pushRects, 180)
-    const settle2 = window.setTimeout(pushRects, 420)
-    // Slow fallback heartbeat only while an overlay is open (e.g., floating addMenu / contextMenu)
-    const timer = hasOpenOverlay ? window.setInterval(pushRects, 250) : null
-    window.addEventListener('resize', pushRects)
+    const settle1 = window.setTimeout(pushInteractiveRectsNow, 180)
+    const settle2 = window.setTimeout(pushInteractiveRectsNow, 420)
+    const timer = hasOpenOverlay ? window.setInterval(pushInteractiveRectsNow, 250) : null
+    window.addEventListener('resize', pushInteractiveRectsNow)
 
     return () => {
+      cancelAnimationFrame(raf)
       ro.disconnect()
       window.clearTimeout(settle1)
       window.clearTimeout(settle2)
       if (timer) window.clearInterval(timer)
-      window.removeEventListener('resize', pushRects)
+      window.removeEventListener('resize', pushInteractiveRectsNow)
     }
   }, [
-    isDockHidden,
+    pushInteractiveRectsNow,
     hasOpenOverlay,
     activeGroupId,
     searchOpen,
@@ -407,6 +409,7 @@ export default function App() {
 
   const handleDockItemClick = async (entry: DockEntry, buttonEl: HTMLElement) => {
     setContextMenu(null)
+    setRenameModal(null)
     if (entry.type === 'group') {
       setSearchOpen(false)
       setSettingsOpen(false)
@@ -493,18 +496,19 @@ export default function App() {
   }
 
   const handleDockContextMenu = (e: React.MouseEvent) => {
+    const lightNow = config ? resolveColorMode(config.settings.colorMode, systemLight) === 'light' : false
     setContextMenu({
       x: e.clientX,
       y: e.clientY,
       items: [
         {
           label: '新建分组',
-          icon: <FolderPlus className="w-4 h-4 text-amber-400" />,
+          icon: <FolderPlus className={`w-4 h-4 ${lightNow ? 'text-amber-600' : 'text-amber-400'}`} />,
           onClick: handleAddGroup,
         },
         {
           label: '添加程序到 Dock',
-          icon: <FilePlus2 className="w-4 h-4 text-sky-400" />,
+          icon: <FilePlus2 className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
           onClick: async () => {
             const res = await hostBridge.pickFiles()
             appendItemsToTarget(null, res.items)
@@ -512,7 +516,7 @@ export default function App() {
         },
         {
           label: '添加文件夹到 Dock',
-          icon: <FolderOpen className="w-4 h-4 text-emerald-400" />,
+          icon: <FolderOpen className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
           onClick: async () => {
             const res = await hostBridge.pickFolder()
             appendItemsToTarget(null, res.items)
@@ -520,7 +524,7 @@ export default function App() {
         },
         {
           label: '批量扫描快捷方式',
-          icon: <Sparkles className="w-4 h-4 text-violet-400" />,
+          icon: <Sparkles className={`w-4 h-4 ${lightNow ? 'text-violet-600' : 'text-violet-400'}`} />,
           onClick: () => openScanImportFor(null),
         },
         {
@@ -532,6 +536,7 @@ export default function App() {
             setActiveGroupId(null)
             setSearchOpen(false)
             setScanTargetGroupId(undefined)
+            setRenameModal(null)
             setSettingsOpen(true)
           },
         },
@@ -545,6 +550,7 @@ export default function App() {
       return
     }
 
+    const lightNow = config ? resolveColorMode(config.settings.colorMode, systemLight) === 'light' : false
     const groups = config?.items.filter((i) => i.type === 'group') ?? []
     const menuItems: ContextMenuItem[] = []
 
@@ -552,12 +558,12 @@ export default function App() {
       menuItems.push(
         {
           label: '打开',
-          icon: <ExternalLink className="w-4 h-4 text-sky-400" />,
+          icon: <ExternalLink className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
           onClick: () => handleLaunch(entry.name, entry.path),
         },
         {
           label: '打开文件所在位置',
-          icon: <FolderOpen className="w-4 h-4 text-amber-400" />,
+          icon: <FolderOpen className={`w-4 h-4 ${lightNow ? 'text-amber-600' : 'text-amber-400'}`} />,
           onClick: () => hostBridge.openLocation(entry.path),
         },
         {
@@ -570,7 +576,7 @@ export default function App() {
         },
         {
           label: '刷新高清图标',
-          icon: <RefreshCw className="w-4 h-4 text-emerald-400" />,
+          icon: <RefreshCw className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
           onClick: async () => {
             const res = await hostBridge.refreshIcon(entry.path)
             if (res.iconUrl) {
@@ -589,7 +595,7 @@ export default function App() {
       groups.slice(0, 4).forEach((target, idx) => {
         menuItems.push({
           label: `移入「${target.name}」`,
-          icon: <ArrowRightLeft className="w-4 h-4 text-violet-400" />,
+          icon: <ArrowRightLeft className={`w-4 h-4 ${lightNow ? 'text-violet-600' : 'text-violet-400'}`} />,
           dividerBefore: idx === 0,
           onClick: () => {
             const moved: DockAppItem = {
@@ -630,7 +636,7 @@ export default function App() {
       menuItems.push(
         {
           label: '打开此分组',
-          icon: <FolderOpen className="w-4 h-4 text-amber-400" />,
+          icon: <FolderOpen className={`w-4 h-4 ${lightNow ? 'text-amber-600' : 'text-amber-400'}`} />,
           onClick: async () => {
             await maybeRefreshLiveBackdrop()
             updateAnchorForGroup(entry.id)
@@ -639,7 +645,7 @@ export default function App() {
         },
         {
           label: '向分组添加程序',
-          icon: <FilePlus2 className="w-4 h-4 text-sky-400" />,
+          icon: <FilePlus2 className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
           onClick: async () => {
             const res = await hostBridge.pickFiles()
             appendItemsToTarget(entry.id, res.items)
@@ -678,18 +684,19 @@ export default function App() {
     groupId: string,
     app: DockAppItem
   ) => {
+    const lightNow = config ? resolveColorMode(config.settings.colorMode, systemLight) === 'light' : false
     const otherGroups =
       config?.items.filter((i) => i.type === 'group' && i.id !== groupId) ?? []
 
     const menuItems: ContextMenuItem[] = [
       {
         label: '打开',
-        icon: <ExternalLink className="w-4 h-4 text-sky-400" />,
+        icon: <ExternalLink className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
         onClick: () => handleLaunch(app.name, app.path),
       },
       {
         label: '打开文件所在位置',
-        icon: <FolderOpen className="w-4 h-4 text-amber-400" />,
+        icon: <FolderOpen className={`w-4 h-4 ${lightNow ? 'text-amber-600' : 'text-amber-400'}`} />,
         onClick: () => hostBridge.openLocation(app.path),
       },
       {
@@ -707,7 +714,7 @@ export default function App() {
       },
       {
         label: '刷新高清图标',
-        icon: <RefreshCw className="w-4 h-4 text-emerald-400" />,
+        icon: <RefreshCw className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
         onClick: async () => {
           const res = await hostBridge.refreshIcon(app.path)
           if (res.iconUrl) {
@@ -730,7 +737,7 @@ export default function App() {
       },
       {
         label: '移动到 Dock 主栏',
-        icon: <ArrowDownToLine className="w-4 h-4 text-sky-400" />,
+        icon: <ArrowDownToLine className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
         dividerBefore: true,
         onClick: () => {
           persistConfig((prev) => {
@@ -759,7 +766,7 @@ export default function App() {
     for (const targetGrp of otherGroups.slice(0, 3)) {
       menuItems.push({
         label: `移动到「${targetGrp.name}」`,
-        icon: <ArrowRightLeft className="w-4 h-4 text-violet-400" />,
+        icon: <ArrowRightLeft className={`w-4 h-4 ${lightNow ? 'text-violet-600' : 'text-violet-400'}`} />,
         onClick: () => {
           persistConfig((prev) => ({
             ...prev,
@@ -861,6 +868,7 @@ export default function App() {
             : null
 
   const renameBottomPx = settings.bottomMargin + settings.iconSize + 52
+  const glassLayoutKey = `${settings.bottomMargin}-${settings.iconSize}-${isDockHidden ? 1 : 0}`
 
   return (
     <div
@@ -909,6 +917,8 @@ export default function App() {
               motionFeel={settings.motionFeel}
               drawerRef={drawerRef}
               addMenuRef={addMenuRef}
+              layoutKey={glassLayoutKey}
+              onSyncRects={pushInteractiveRectsNow}
               onClose={() => setActiveGroupId(null)}
               onLaunchApp={(app) => handleLaunch(app.name, app.path)}
               onRenameGroup={(groupId, newName) => {
@@ -988,6 +998,7 @@ export default function App() {
               hotkeyRegistered={hotkeyRegistered}
               backdropUrl={backdropUrl}
               viewport={viewport}
+              layoutKey={glassLayoutKey}
               overlayRef={settingsRef}
               onUpdateSettings={handleUpdateSettings}
               onPreviewDrawerAnimation={() => {
@@ -1106,6 +1117,7 @@ export default function App() {
           motionFeel={settings.motionFeel}
           showReflection={settings.showReflection}
           showTooltips={settings.showTooltips}
+          layoutKey={glassLayoutKey}
           dockRef={dockRef}
           onItemClick={handleDockItemClick}
           onItemContextMenu={handleItemContextMenu}
@@ -1124,6 +1136,7 @@ export default function App() {
             setActiveGroupId(null)
             setSearchOpen(false)
             setScanTargetGroupId(undefined)
+            setRenameModal(null)
             if (!settingsOpen) await maybeRefreshLiveBackdrop()
             setSettingsOpen((v) => !v)
           }}
@@ -1181,7 +1194,10 @@ export default function App() {
                 onChange={(e) => setRenameDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') commitRenameModal()
-                  if (e.key === 'Escape') setRenameModal(null)
+                  if (e.key === 'Escape') {
+                    e.stopPropagation()
+                    setRenameModal(null)
+                  }
                 }}
                 className={`w-full px-3 py-1.5 rounded-xl text-[13px] outline-none border mb-2.5 ${
                   isLight

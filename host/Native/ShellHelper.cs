@@ -46,7 +46,10 @@ public static class ShellHelper
             }
             else if (Directory.Exists(path))
             {
-                psi = new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true };
+                // Avoid trailing \" quote-escaping bug for drive roots like C:\
+                string safeDir = path.EndsWith("\\") && path.Length > 3 ? path.TrimEnd('\\') : path;
+                string arg = safeDir.EndsWith("\\") ? $"\"{safeDir}\\\"" : $"\"{safeDir}\"";
+                psi = new ProcessStartInfo("explorer.exe", arg) { UseShellExecute = true };
             }
 
             if (psi != null)
@@ -71,6 +74,7 @@ public static class ShellHelper
 
     /// <summary>
     /// Must be called on an STA thread because IShellItemImageFactory is Shell COM.
+    /// Keeps OneDrive cloud-placeholder .lnk files (ReparsePoint files) while skipping ReparsePoint directories to avoid symlink cycles.
     /// </summary>
     public static List<ScannedShortcut> ScanSystemShortcuts(string iconsDir)
     {
@@ -92,51 +96,85 @@ public static class ShellHelper
             if (results.Count >= MaxShortcuts) break;
             if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
 
-            var enumOptions = new EnumerationOptions
+            foreach (var file in EnumerateShortcutFilesSafe(dir, recursive))
             {
-                RecurseSubdirectories = recursive,
-                IgnoreInaccessible = true,
-                AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System
-            };
+                if (results.Count >= MaxShortcuts) break;
 
-            try
-            {
-                foreach (var file in Directory.EnumerateFiles(dir, "*.*", enumOptions))
+                var ext = Path.GetExtension(file).ToLowerInvariant();
+                if (ext != ".lnk" && ext != ".exe" && ext != ".url") continue;
+
+                string displayName = GetDisplayName(file);
+                if (string.IsNullOrWhiteSpace(displayName)) continue;
+                if (displayName.Contains("uninstall", StringComparison.OrdinalIgnoreCase) ||
+                    displayName.Contains("卸载", StringComparison.OrdinalIgnoreCase) ||
+                    displayName.Contains("readme", StringComparison.OrdinalIgnoreCase) ||
+                    displayName.Contains("help", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string fullPath;
+                try { fullPath = Path.GetFullPath(file); } catch { continue; }
+                if (!seenPaths.Add(fullPath)) continue;
+                if (!seenNames.Add(displayName)) continue;
+
+                string? iconUrl = IconExtractor.ExtractIconToCache(fullPath, iconsDir, 256);
+                results.Add(new ScannedShortcut
                 {
-                    if (results.Count >= MaxShortcuts) break;
-
-                    var ext = Path.GetExtension(file).ToLowerInvariant();
-                    if (ext != ".lnk" && ext != ".exe" && ext != ".url") continue;
-
-                    string displayName = GetDisplayName(file);
-                    if (string.IsNullOrWhiteSpace(displayName)) continue;
-                    if (displayName.Contains("uninstall", StringComparison.OrdinalIgnoreCase) ||
-                        displayName.Contains("卸载", StringComparison.OrdinalIgnoreCase) ||
-                        displayName.Contains("readme", StringComparison.OrdinalIgnoreCase) ||
-                        displayName.Contains("help", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    string fullPath = Path.GetFullPath(file);
-                    if (!seenPaths.Add(fullPath)) continue;
-                    if (!seenNames.Add(displayName)) continue;
-
-                    // Always extract at 256px so cached icons stay sharp when imported
-                    string? iconUrl = IconExtractor.ExtractIconToCache(fullPath, iconsDir, 256);
-                    results.Add(new ScannedShortcut
-                    {
-                        Name = displayName,
-                        Path = fullPath,
-                        Source = source,
-                        IconUrl = iconUrl ?? ""
-                    });
-                }
-            }
-            catch
-            {
-                // Continue with remaining directories safely
+                    Name = displayName,
+                    Path = fullPath,
+                    Source = source,
+                    IconUrl = iconUrl ?? ""
+                });
             }
         }
 
         return results.OrderBy(r => r.Source != "桌面" && r.Source != "公共桌面").ThenBy(r => r.Name).ToList();
+    }
+
+    private static IEnumerable<string> EnumerateShortcutFilesSafe(string rootDir, bool recursive)
+    {
+        var stack = new Stack<string>();
+        stack.Push(rootDir);
+
+        while (stack.Count > 0)
+        {
+            string current = stack.Pop();
+            IEnumerable<string> files;
+            try
+            {
+                files = Directory.EnumerateFiles(current, "*.*", SearchOption.TopDirectoryOnly);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var f in files)
+            {
+                yield return f;
+            }
+
+            if (!recursive) continue;
+
+            IEnumerable<string> subDirs;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(current, "*", SearchOption.TopDirectoryOnly);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var sub in subDirs)
+            {
+                try
+                {
+                    var attr = File.GetAttributes(sub);
+                    if ((attr & FileAttributes.ReparsePoint) != 0) continue;
+                    stack.Push(sub);
+                }
+                catch { }
+            }
+        }
     }
 }

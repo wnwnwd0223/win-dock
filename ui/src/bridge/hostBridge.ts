@@ -227,7 +227,7 @@ class HostBridge {
 
   public async scanShortcuts(): Promise<{ shortcuts: ScannedShortcut[] }> {
     if (!isWebViewHost()) return { shortcuts: [] }
-    return this.request('scanShortcuts')
+    return this.request('scanShortcuts', undefined, 60000)
   }
 
   public async refreshBackdrop(

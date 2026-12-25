@@ -24,11 +24,11 @@ if ($running.Count -gt 0) {
     Start-Sleep -Milliseconds 350
 }
 
-if (Test-Path $ReleaseDir) {
+if (Test-Path -LiteralPath $ReleaseDir) {
     $cleaned = $false
     for ($attempt = 1; $attempt -le 4; $attempt++) {
         try {
-            Get-ChildItem -LiteralPath $ReleaseDir -Force | Where-Object { $_.Name -ne "data" } | Remove-Item -Recurse -Force
+            Get-ChildItem -LiteralPath $ReleaseDir -Force | Where-Object { $_.Name -notin @("data", "portable.flag") } | Remove-Item -Recurse -Force
             $cleaned = $true
             break
         } catch {
@@ -45,7 +45,7 @@ if ($LASTEXITCODE -ne 0) { throw "宿主发布失败" }
 
 Write-Host "==> 3/3 正在整合前端资源到便携目录..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $WebOutDir | Out-Null
-Copy-Item -Path (Join-Path $UiDir "dist\*") -Destination $WebOutDir -Recurse -Force
+Get-ChildItem -LiteralPath (Join-Path $UiDir "dist") -Force | Copy-Item -Destination $WebOutDir -Recurse -Force
 
 Write-Host ""
 Write-Host "打包完成！可直接双击根目录的 Launch-GlassDock.bat 启动，或运行：" -ForegroundColor Green

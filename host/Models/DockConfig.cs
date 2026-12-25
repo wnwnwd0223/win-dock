@@ -276,7 +276,25 @@ public static class ConfigStore
 
         if (File.Exists(configPath))
         {
-            File.Replace(tempPath, configPath, bakPath, ignoreMetadataErrors: true);
+            bool replaced = false;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    File.Replace(tempPath, configPath, bakPath, ignoreMetadataErrors: true);
+                    replaced = true;
+                    break;
+                }
+                catch
+                {
+                    System.Threading.Thread.Sleep(30);
+                }
+            }
+            if (!replaced)
+            {
+                try { File.Copy(configPath, bakPath, true); } catch { }
+                File.Move(tempPath, configPath, overwrite: true);
+            }
         }
         else
         {

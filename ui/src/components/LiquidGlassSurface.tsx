@@ -22,6 +22,8 @@ interface LiquidGlassSurfaceProps {
   children: React.ReactNode
   surfaceRef?: React.RefObject<HTMLDivElement | null>
   allowOverflow?: boolean
+  /** Trigger re-alignment when element translates vertically (e.g. bottomMargin / AutoHide) */
+  layoutKey?: string | number
 }
 
 /**
@@ -128,6 +130,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
   children,
   surfaceRef,
   allowOverflow = false,
+  layoutKey,
 }) => {
   const internalRef = useRef<HTMLDivElement | null>(null)
   const containerRef = surfaceRef ?? internalRef
@@ -180,9 +183,13 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
 
   useEffect(() => {
     const raf = requestAnimationFrame(measureRect)
-    return () => cancelAnimationFrame(raf)
+    const settle = window.setTimeout(measureRect, 260)
+    return () => {
+      cancelAnimationFrame(raf)
+      window.clearTimeout(settle)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roundedClass])
+  }, [roundedClass, layoutKey])
 
   const isLight = resolvedMode === 'light'
   const meta = getMaterialMeta(material)

@@ -225,9 +225,11 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
                           ? 'border-slate-900/6 bg-slate-900/5 opacity-55 cursor-not-allowed'
                           : 'border-white/8 bg-white/4 opacity-50 cursor-not-allowed'
                         : checked
-                          ? 'border-sky-400 bg-sky-500/20 cursor-pointer'
+                          ? isLight
+                            ? 'border-sky-500 bg-sky-500/18 cursor-pointer'
+                            : 'border-sky-400 bg-sky-500/20 cursor-pointer'
                           : isLight
-                            ? 'border-slate-900/8 bg-white/55 hover:bg-white/80 cursor-pointer'
+                            ? 'border-slate-900/10 bg-white/55 hover:bg-white/80 cursor-pointer'
                             : 'border-white/10 bg-white/6 hover:bg-white/12 cursor-pointer'
                     }`}
                   >
@@ -248,7 +250,7 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
                       >
                         {item.name}
                       </div>
-                      <div className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-white/50'}`}>
+                      <div className={`text-[10px] ${isLight ? 'text-slate-600' : 'text-white/50'}`}>
                         {alreadyExists ? '已在目标中' : item.source}
                       </div>
                     </div>

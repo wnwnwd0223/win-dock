@@ -119,10 +119,14 @@ public static class IconExtractor
 
             if (!forceRefresh)
             {
-                // Prefer most recent versioned file if user previously force-refreshed
+                // O(1) fast path for standard cache file; fall back to refreshed timestamped file only if missing
+                if (File.Exists(stablePath) && new FileInfo(stablePath).Length > 0)
+                {
+                    return $"https://glassdock.assets/icons/{stableFileName}";
+                }
                 try
                 {
-                    var latest = Directory.EnumerateFiles(iconsDir, $"{hash}_{size}*.png")
+                    var latest = Directory.EnumerateFiles(iconsDir, $"{hash}_{size}_*.png")
                         .OrderByDescending(File.GetLastWriteTimeUtc)
                         .FirstOrDefault();
                     if (latest != null && new FileInfo(latest).Length > 0)
@@ -204,7 +208,9 @@ public static class IconExtractor
             {
                 try
                 {
-                    using var bmp = CreateTrueAlphaBitmapFromHBitmap(hBitmap);
+                    string ext = Path.GetExtension(path).ToLowerInvariant();
+                    bool isExecutableLike = ext == ".exe" || ext == ".lnk" || ext == ".ico" || ext == ".dll";
+                    using var bmp = CreateTrueAlphaBitmapFromHBitmap(hBitmap, rejectOpaqueFallback: isExecutableLike);
                     if (bmp != null)
                     {
                         bmp.Save(outputPath, ImageFormat.Png);
@@ -253,12 +259,16 @@ public static class IconExtractor
     }
 
     /// <summary>
-    /// Reads raw 32bpp BGRA pixels via GetDIBits to preserve true Win11 per-pixel alpha transparency
-    /// (unlike GDI+ Image.FromHbitmap which strips the alpha channel).
+    /// Reads raw 32bpp BGRA pixels via GetDIBits, detects and un-premultiplies Win11 PARGB icons
+    /// so semi-transparent shadows have zero dark halo, and lets legacy alpha-less .exe icons
+    /// fall back to ExtractAssociatedIcon instead of painting a black opaque square.
     /// </summary>
-    private static Bitmap? CreateTrueAlphaBitmapFromHBitmap(IntPtr hBitmap)
+    private static Bitmap? CreateTrueAlphaBitmapFromHBitmap(IntPtr hBitmap, bool rejectOpaqueFallback)
     {
         if (GetObject(hBitmap, Marshal.SizeOf<BITMAP>(), out var bm) == 0)
+            return null;
+
+        if (rejectOpaqueFallback && bm.bmBitsPixel < 32)
             return null;
 
         int width = bm.bmWidth;
@@ -290,19 +300,37 @@ public static class IconExtractor
         if (lines == 0) return null;
 
         bool hasAlpha = false;
-        for (int i = 3; i < pixels.Length; i += 4)
+        bool hasSemiTransparent = false;
+        bool exceedsAlpha = false;
+
+        for (int i = 0; i < pixels.Length; i += 4)
         {
-            if (pixels[i] != 0)
-            {
-                hasAlpha = true;
-                break;
-            }
+            byte b = pixels[i];
+            byte g = pixels[i + 1];
+            byte r = pixels[i + 2];
+            byte a = pixels[i + 3];
+            if (a != 0) hasAlpha = true;
+            if (a > 0 && a < 255) hasSemiTransparent = true;
+            if (r > a || g > a || b > a) exceedsAlpha = true;
         }
+
         if (!hasAlpha)
         {
-            for (int i = 3; i < pixels.Length; i += 4)
+            if (rejectOpaqueFallback) return null;
+            for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+        }
+        else if (hasSemiTransparent && !exceedsAlpha)
+        {
+            // Un-premultiply PARGB -> straight ARGB for clean PNG output
+            for (int i = 0; i < pixels.Length; i += 4)
             {
-                pixels[i] = 255;
+                byte a = pixels[i + 3];
+                if (a > 0 && a < 255)
+                {
+                    pixels[i] = (byte)Math.Min(255, (pixels[i] * 255 + (a >> 1)) / a);
+                    pixels[i + 1] = (byte)Math.Min(255, (pixels[i + 1] * 255 + (a >> 1)) / a);
+                    pixels[i + 2] = (byte)Math.Min(255, (pixels[i + 2] * 255 + (a >> 1)) / a);
+                }
             }
         }
 

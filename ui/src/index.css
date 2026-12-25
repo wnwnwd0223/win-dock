@@ -27,12 +27,12 @@
 }
 
 .glass-scroll::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.34);
+  background: rgba(100, 116, 139, 0.42);
   border-radius: 999px;
 }
 
 .glass-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.56);
+  background: rgba(100, 116, 139, 0.65);
 }
 
 /* Slow breathing aurora animation (GPU transform/opacity only) */

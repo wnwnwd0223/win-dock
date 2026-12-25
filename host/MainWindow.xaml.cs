@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private readonly string _iconsDir;
     private readonly string _configPath;
     private readonly uint _currentPid = (uint)Environment.ProcessId;
+    private readonly SemaphoreSlim _liveCaptureGate = new(1, 1);
 
     private DockConfig _config = new();
     private IntPtr _hwnd = IntPtr.Zero;
@@ -52,10 +53,13 @@ public partial class MainWindow : Window
     private bool _wasMouseDown = false;
     private bool _draggingInside = false;
     private bool _edgeTriggered = false;
+    private bool _liveAffinityActive = false;
     private long _clickThroughGraceUntil = 0;
     private int _lastCursorX = int.MinValue;
     private int _lastCursorY = int.MinValue;
     private int _idleTicks = 0;
+    private int _wallpaperSeq = 0;
+    private int _scanInFlight = 0;
     private string? _wallpaperUrl;
     private bool _isClosing = false;
 
@@ -72,6 +76,12 @@ public partial class MainWindow : Window
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true
     };
+
+    private sealed class Win32WindowOwner : WinForms.IWin32Window
+    {
+        public IntPtr Handle { get; }
+        public Win32WindowOwner(IntPtr handle) => Handle = handle;
+    }
 
     public MainWindow(bool isDev)
     {
@@ -92,9 +102,14 @@ public partial class MainWindow : Window
         SetupTrayIcon();
     }
 
+    public void ForceExitFromSystem()
+    {
+        _reallyExit = true;
+        try { Close(); } catch { }
+    }
+
     private static string ResolveDataRoot(string exeDir)
     {
-        // If user explicitly placed a portable marker or copied release/ standalone (no parent ui+host), keep data/ beside exe
         if (File.Exists(Path.Combine(exeDir, "portable.flag")))
             return exeDir;
 
@@ -129,9 +144,9 @@ public partial class MainWindow : Window
         base.OnSourceInitialized(e);
         _hwnd = new WindowInteropHelper(this).Handle;
 
-        // Set ToolWindow + click-through immediately before first paint so Alt+Tab never flashes and cold start never blocks clicks
         Win32Interop.SetToolWindow(_hwnd);
         Win32Interop.SetClickThrough(_hwnd, true);
+        SyncLiveDisplayAffinity(_config.Settings.BackdropMode == "live");
 
         _hwndSource = HwndSource.FromHwnd(_hwnd);
         _hwndSource?.AddHook(WndProc);
@@ -140,16 +155,19 @@ public partial class MainWindow : Window
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
-        PositionWindowOnPrimaryScreen();
-        RefreshWallpaperAsset();
-        SendEvent("backdropUpdated", new { backdropUrl = _wallpaperUrl, viewport = GetViewportMetrics() });
+        PositionWindowOnPrimaryScreen(newDpi);
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (_isClosing) return;
+            UpdateActualWindowPixelRect();
+            RefreshWallpaperAssetAsync(pushEvent: true);
+        });
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        SyncGlobalHotkey();
         PositionWindowOnPrimaryScreen();
-        RefreshWallpaperAsset();
+        RefreshWallpaperAssetAsync(pushEvent: true);
 
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
@@ -157,7 +175,26 @@ public partial class MainWindow : Window
         bool webOk = await InitializeWebViewAsync();
         if (!webOk) return;
 
+        // Register global hotkey only after WebView2 + HitTest loop are ready
         StartHitTestLoop();
+        SyncGlobalHotkey();
+    }
+
+    private void SyncLiveDisplayAffinity(bool enableLive)
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        if (enableLive == _liveAffinityActive) return;
+
+        if (enableLive)
+        {
+            if (Win32Interop.SetWindowDisplayAffinity(_hwnd, Win32Interop.WDA_EXCLUDEFROMCAPTURE))
+                _liveAffinityActive = true;
+        }
+        else
+        {
+            Win32Interop.SetWindowDisplayAffinity(_hwnd, Win32Interop.WDA_NONE);
+            _liveAffinityActive = false;
+        }
     }
 
     private void SyncGlobalHotkey()
@@ -181,27 +218,44 @@ public partial class MainWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == Win32Interop.WM_HOTKEY && wParam.ToInt32() == HotkeySearchId)
+        if (msg == Win32Interop.WM_HOTKEY && wParam == (IntPtr)HotkeySearchId)
         {
             handled = true;
-            // Execute synchronously inside WndProc to preserve Windows foreground permission
-            if (!IsVisible) Show();
+            if (_isDialogOpen || _isClosing) return IntPtr.Zero;
+
+            if (!IsVisible)
+            {
+                Show();
+                PositionWindowOnPrimaryScreen();
+            }
             Topmost = true;
-            _clickThroughGraceUntil = Environment.TickCount64 + 450;
-            Win32Interop.SetClickThrough(_hwnd, false);
-            Activate();
-            Win32Interop.SetForegroundWindow(_hwnd);
-            WebView.Focus();
+            if (!_hasOpenOverlay)
+            {
+                _clickThroughGraceUntil = Environment.TickCount64 + 450;
+                Win32Interop.SetClickThrough(_hwnd, false);
+                Activate();
+                Win32Interop.SetForegroundWindow(_hwnd);
+                WebView.Focus();
+            }
             SendEvent("toggleSearch", new { });
         }
         else if (msg == Win32Interop.WM_SHOW_EXISTING)
         {
             handled = true;
-            if (!IsVisible) Show();
+            if (!IsVisible)
+            {
+                Show();
+                PositionWindowOnPrimaryScreen();
+            }
             Topmost = true;
+            if (_config.Settings.AutoHide)
+            {
+                _edgeTriggered = true;
+                _clickThroughGraceUntil = Environment.TickCount64 + 350;
+            }
             SendEvent("edgeHover", new { active = true });
         }
-        else if (msg == Win32Interop.WM_SETTINGCHANGE && wParam.ToInt32() == Win32Interop.SPI_SETWORKAREA)
+        else if (msg == Win32Interop.WM_SETTINGCHANGE && wParam == (IntPtr)Win32Interop.SPI_SETWORKAREA)
         {
             Dispatcher.BeginInvoke(() =>
             {
@@ -213,13 +267,15 @@ public partial class MainWindow : Window
         return IntPtr.Zero;
     }
 
-    private void PositionWindowOnPrimaryScreen()
+    private void PositionWindowOnPrimaryScreen(DpiScale? overrideDpi = null)
     {
-        var dpi = VisualTreeHelper.GetDpi(this);
+        var screen = WinForms.Screen.PrimaryScreen;
+        if (screen == null) return;
+
+        var dpi = overrideDpi ?? VisualTreeHelper.GetDpi(this);
         _dpiX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
         _dpiY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
 
-        var screen = WinForms.Screen.PrimaryScreen!;
         var bounds = screen.Bounds;
         var workArea = screen.WorkingArea;
 
@@ -242,7 +298,8 @@ public partial class MainWindow : Window
 
     private void UpdateActualWindowPixelRect()
     {
-        if (_hwnd != IntPtr.Zero && Win32Interop.GetWindowRect(_hwnd, out var wr) && wr.Width > 0 && wr.Height > 0)
+        if (_hwnd != IntPtr.Zero && IsVisible &&
+            Win32Interop.GetWindowRect(_hwnd, out var wr) && wr.Width > 0 && wr.Height > 0)
         {
             _winLeftPx = wr.Left;
             _winTopPx = wr.Top;
@@ -258,9 +315,43 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RefreshWallpaperAsset()
+    private void RefreshWallpaperAssetAsync(bool pushEvent, string? reqId = null)
     {
-        _wallpaperUrl = WallpaperService.PrepareWallpaperAsset(_assetsDir, _screenWidthPx, _screenHeightPx);
+        int w = _screenWidthPx;
+        int h = _screenHeightPx;
+        if (w <= 0 || h <= 0) return;
+
+        int seq = Interlocked.Increment(ref _wallpaperSeq);
+        Task.Run(() =>
+        {
+            string? url = WallpaperService.PrepareWallpaperAsset(_assetsDir, w, h);
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_isClosing || seq != _wallpaperSeq) return;
+                // Keep previous valid wallpaperUrl if a transient read error occurred
+                if (!string.IsNullOrEmpty(url))
+                {
+                    _wallpaperUrl = url;
+                }
+                if (!string.IsNullOrEmpty(reqId))
+                {
+                    SendResponse(reqId, new
+                    {
+                        backdropUrl = _wallpaperUrl,
+                        mode = "wallpaper",
+                        viewport = GetViewportMetrics()
+                    });
+                }
+                else if (pushEvent && !string.IsNullOrEmpty(_wallpaperUrl))
+                {
+                    SendEvent("backdropUpdated", new
+                    {
+                        backdropUrl = _wallpaperUrl,
+                        viewport = GetViewportMetrics()
+                    });
+                }
+            });
+        });
     }
 
     private async Task<bool> InitializeWebViewAsync()
@@ -287,6 +378,7 @@ public partial class MainWindow : Window
                     navArgs.Cancel = true;
                 }
             };
+            core.NewWindowRequested += (_, args) => args.Handled = true;
 
             core.SetVirtualHostNameToFolderMapping(
                 "glassdock.assets",
@@ -309,7 +401,14 @@ public partial class MainWindow : Window
             }
             else
             {
-                core.Navigate("http://localhost:5173");
+                System.Windows.MessageBox.Show(
+                    "未找到前端界面资源 (web/index.html)，请先运行 Build-Release.bat 重新打包。",
+                    "GlassDock 缺少界面文件",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                _reallyExit = true;
+                System.Windows.Application.Current.Shutdown();
+                return false;
             }
 
             return true;
@@ -372,10 +471,19 @@ public partial class MainWindow : Window
                     var updated = cfgNode?.Deserialize<DockConfig>(JsonOpts);
                     if (updated != null)
                     {
+                        updated.Settings ??= new DockSettings();
+                        updated.Items ??= new List<DockEntry>();
+                        updated.Settings.IconSize = Math.Clamp(updated.Settings.IconSize, 32, 72);
+                        updated.Settings.BottomMargin = Math.Clamp(updated.Settings.BottomMargin, 0, 80);
+                        updated.Settings.GlassOpacity = Math.Clamp(updated.Settings.GlassOpacity, 0.16, 0.95);
+                        updated.Settings.BlurStrength = Math.Clamp(updated.Settings.BlurStrength, 0, 48);
+                        updated.Settings.RefractionStrength = Math.Clamp(updated.Settings.RefractionStrength, 0, 32);
+
                         bool prevAutoHide = _config.Settings.AutoHide;
                         _config = updated;
                         ConfigStore.Save(_configPath, _config);
                         SyncGlobalHotkey();
+                        SyncLiveDisplayAffinity(_config.Settings.BackdropMode == "live");
 
                         if (prevAutoHide && !_config.Settings.AutoHide && _edgeTriggered)
                         {
@@ -413,13 +521,35 @@ public partial class MainWindow : Window
                     break;
 
                 case "pickFiles":
-                    var pickedFiles = PickFilesWithDialog(false);
-                    SendResponse(reqId, new { items = BuildAppItems(pickedFiles) });
+                    // Dispatch off WebMessageReceived COM callback before opening modal dialog
+                    string? pickFilesReqId = reqId;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_isClosing) return;
+                        var pickedFiles = PickFilesWithDialog(false);
+                        RunBuildAppItemsOnStaThread(pickedFiles, items =>
+                        {
+                            SendResponse(pickFilesReqId, new { items });
+                        });
+                    });
                     break;
 
                 case "pickFolder":
-                    var pickedFolder = PickFolderWithDialog();
-                    SendResponse(reqId, new { items = pickedFolder != null ? BuildAppItems(new[] { pickedFolder }) : new List<DockAppItem>() });
+                    string? pickFolderReqId = reqId;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_isClosing) return;
+                        var pickedFolder = PickFolderWithDialog();
+                        if (pickedFolder == null)
+                        {
+                            SendResponse(pickFolderReqId, new { items = new List<DockAppItem>() });
+                            return;
+                        }
+                        RunBuildAppItemsOnStaThread(new[] { pickedFolder }, items =>
+                        {
+                            SendResponse(pickFolderReqId, new { items });
+                        });
+                    });
                     break;
 
                 case "dropFiles":
@@ -435,9 +565,12 @@ public partial class MainWindow : Window
                         }
                     }
                     string? targetGroupId = node["payload"]?["targetGroupId"]?.GetValue<string>();
-                    var builtItems = BuildAppItems(droppedPaths);
-                    SendEvent("filesDropped", new { targetGroupId, items = builtItems });
-                    SendResponse(reqId, new { items = builtItems });
+                    string? dropReqId = reqId;
+                    RunBuildAppItemsOnStaThread(droppedPaths, builtItems =>
+                    {
+                        SendEvent("filesDropped", new { targetGroupId, items = builtItems });
+                        SendResponse(dropReqId, new { items = builtItems });
+                    });
                     break;
 
                 case "scanShortcuts":
@@ -446,7 +579,7 @@ public partial class MainWindow : Window
 
                 case "refreshBackdrop":
                     string mode = node["payload"]?["mode"]?.GetValue<string>() ?? "wallpaper";
-                    HandleRefreshBackdrop(reqId, mode);
+                    _ = HandleRefreshBackdropAsync(reqId, mode);
                     break;
 
                 case "setAutoStart":
@@ -457,10 +590,18 @@ public partial class MainWindow : Window
 
                 case "refreshIcon":
                     string? iconTargetPath = node["payload"]?["path"]?.GetValue<string>();
-                    string? refreshedIcon = !string.IsNullOrWhiteSpace(iconTargetPath)
-                        ? IconExtractor.ExtractIconToCache(iconTargetPath, _iconsDir, 256, forceRefresh: true)
-                        : null;
-                    SendResponse(reqId, new { iconUrl = refreshedIcon ?? "" });
+                    string? refreshIconReqId = reqId;
+                    RunStaTask(() =>
+                    {
+                        string? refreshed = !string.IsNullOrWhiteSpace(iconTargetPath)
+                            ? IconExtractor.ExtractIconToCache(iconTargetPath, _iconsDir, 256, forceRefresh: true)
+                            : null;
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (_isClosing) return;
+                            SendResponse(refreshIconReqId, new { iconUrl = refreshed ?? "" });
+                        });
+                    });
                     break;
 
                 case "openDataFolder":
@@ -469,9 +610,13 @@ public partial class MainWindow : Window
                     break;
 
                 case "exitApp":
-                    _reallyExit = true;
-                    Close();
-                    System.Windows.Application.Current.Shutdown();
+                    // Escape WebView2 COM callback before disposing WebView2 & closing window
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        _reallyExit = true;
+                        Close();
+                        System.Windows.Application.Current.Shutdown();
+                    });
                     break;
 
                 default:
@@ -489,9 +634,42 @@ public partial class MainWindow : Window
         }
     }
 
+    private static void RunStaTask(Action work)
+    {
+        var thread = new Thread(() =>
+        {
+            try { work(); } catch { }
+        })
+        {
+            IsBackground = true
+        };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+    }
+
+    private void RunBuildAppItemsOnStaThread(IEnumerable<string> paths, Action<List<DockAppItem>> onDone)
+    {
+        var pathList = new List<string>(paths);
+        RunStaTask(() =>
+        {
+            var items = BuildAppItems(pathList);
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_isClosing) return;
+                onDone(items);
+            });
+        });
+    }
+
     private void RunScanShortcutsOnStaThread(string? reqId)
     {
-        var staThread = new Thread(() =>
+        if (Interlocked.CompareExchange(ref _scanInFlight, 1, 0) != 0)
+        {
+            SendResponse(reqId, new { shortcuts = new List<ScannedShortcut>(), busy = true });
+            return;
+        }
+
+        RunStaTask(() =>
         {
             List<ScannedShortcut> scanned;
             try
@@ -502,62 +680,76 @@ public partial class MainWindow : Window
             {
                 scanned = new List<ScannedShortcut>();
             }
+            finally
+            {
+                Interlocked.Exchange(ref _scanInFlight, 0);
+            }
 
             Dispatcher.BeginInvoke(() =>
             {
                 if (_isClosing) return;
                 SendResponse(reqId, new { shortcuts = scanned });
             });
-        })
-        {
-            IsBackground = true
-        };
-        staThread.SetApartmentState(ApartmentState.STA);
-        staThread.Start();
+        });
     }
 
-    private void HandleRefreshBackdrop(string? reqId, string mode)
+    private async Task HandleRefreshBackdropAsync(string? reqId, string mode)
     {
         UpdateActualWindowPixelRect();
-        if (mode == "live")
+        if (mode != "live")
         {
-            // Enable WDA_EXCLUDEFROMCAPTURE only during live behind-screen capture so users can screenshot GlassDock in normal wallpaper mode!
-            Win32Interop.SetWindowDisplayAffinity(_hwnd, Win32Interop.WDA_EXCLUDEFROMCAPTURE);
-            Bitmap? bmp = null;
-            try
-            {
-                bmp = WallpaperService.CaptureScreenBitmap(_winLeftPx, _winTopPx, _winWidthPx, _winHeightPx);
-            }
-            finally
-            {
-                Win32Interop.SetWindowDisplayAffinity(_hwnd, Win32Interop.WDA_NONE);
-            }
+            SyncLiveDisplayAffinity(false);
+            RefreshWallpaperAssetAsync(pushEvent: false, reqId: reqId);
+            return;
+        }
 
-            var metrics = GetViewportMetrics();
-            if (bmp == null)
+        await _liveCaptureGate.WaitAsync();
+        try
+        {
+            if (_isClosing) return;
+            bool newlyEnabled = !_liveAffinityActive;
+            SyncLiveDisplayAffinity(true);
+
+            if (!_liveAffinityActive)
             {
-                SendResponse(reqId, new { backdropUrl = _wallpaperUrl, mode = "live", viewport = metrics });
+                SendResponse(reqId, new { backdropUrl = _wallpaperUrl, mode = "live", viewport = GetViewportMetrics() });
                 return;
             }
 
-            Task.Run(() =>
+            // Wait 2 DWM composition frames after enabling WDA_EXCLUDEFROMCAPTURE so GlassDock itself is completely excluded
+            if (newlyEnabled)
             {
-                string? liveUrl;
-                using (bmp)
+                await Task.Run(() =>
                 {
-                    liveUrl = WallpaperService.SaveLiveBitmapAsset(bmp, _assetsDir);
-                }
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (_isClosing) return;
-                    SendResponse(reqId, new { backdropUrl = liveUrl ?? _wallpaperUrl, mode = "live", viewport = metrics });
+                    Win32Interop.DwmFlush();
+                    Win32Interop.DwmFlush();
                 });
+            }
+
+            if (_isClosing) return;
+            UpdateActualWindowPixelRect();
+            int x = _winLeftPx, y = _winTopPx, w = _winWidthPx, h = _winHeightPx;
+            var metrics = GetViewportMetrics();
+
+            string? liveUrl = await Task.Run(() =>
+            {
+                using var bmp = WallpaperService.CaptureScreenBitmap(x, y, w, h);
+                return bmp != null ? WallpaperService.SaveLiveBitmapAsset(bmp, _assetsDir) : null;
             });
+
+            if (!_isClosing)
+            {
+                SendResponse(reqId, new
+                {
+                    backdropUrl = liveUrl ?? _wallpaperUrl,
+                    mode = "live",
+                    viewport = metrics
+                });
+            }
         }
-        else
+        finally
         {
-            RefreshWallpaperAsset();
-            SendResponse(reqId, new { backdropUrl = _wallpaperUrl, mode = "wallpaper", viewport = GetViewportMetrics() });
+            _liveCaptureGate.Release();
         }
     }
 
@@ -585,6 +777,8 @@ public partial class MainWindow : Window
     private string[] PickFilesWithDialog(bool singleOnly)
     {
         _isDialogOpen = true;
+        bool prevTopmost = Topmost;
+        Topmost = false;
         try
         {
             var dlg = new Microsoft.Win32.OpenFileDialog
@@ -598,6 +792,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            Topmost = prevTopmost;
             _isDialogOpen = false;
         }
     }
@@ -605,6 +800,8 @@ public partial class MainWindow : Window
     private string? PickFolderWithDialog()
     {
         _isDialogOpen = true;
+        bool prevTopmost = Topmost;
+        Topmost = false;
         try
         {
             using var dlg = new WinForms.FolderBrowserDialog
@@ -612,10 +809,14 @@ public partial class MainWindow : Window
                 Description = "选择要添加到 GlassDock 的文件夹",
                 UseDescriptionForTitle = true
             };
-            return dlg.ShowDialog() == WinForms.DialogResult.OK ? dlg.SelectedPath : null;
+            var owner = _hwnd != IntPtr.Zero ? new Win32WindowOwner(_hwnd) : null;
+            return (owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog()) == WinForms.DialogResult.OK
+                ? dlg.SelectedPath
+                : null;
         }
         finally
         {
+            Topmost = prevTopmost;
             _isDialogOpen = false;
         }
     }
@@ -664,7 +865,6 @@ public partial class MainWindow : Window
             _lastCursorX = pt.X;
             _lastCursorY = pt.Y;
 
-            // Adaptive idle backoff: relax polling to 48ms when completely stationary to save battery
             if (!cursorMoved && !isMouseDown && !_hasOpenOverlay && Environment.TickCount64 > _clickThroughGraceUntil)
             {
                 _idleTicks++;
@@ -696,7 +896,6 @@ public partial class MainWindow : Window
                 }
             }
 
-            // Track internal drag gestures so dragging a Dock icon never drops if cursor slips 1px outside
             if (isMouseDown && !_wasMouseDown && insideInteractive)
             {
                 _draggingInside = true;
@@ -706,7 +905,6 @@ public partial class MainWindow : Window
                 _draggingInside = false;
             }
 
-            // Auto-hide bottom edge trigger: strictly bounded horizontally to primary monitor & narrow DPI-scaled trigger strip
             bool withinX = pt.X >= _winLeftPx && pt.X <= _winLeftPx + _winWidthPx;
             int triggerBandPx = (int)Math.Ceiling(6 * _dpiY);
             int hideOffsetPx = (int)Math.Ceiling(148 * _dpiY);
@@ -720,7 +918,7 @@ public partial class MainWindow : Window
                     _clickThroughGraceUntil = Environment.TickCount64 + 350;
                     SendEvent("edgeHover", new { active = true });
                 }
-                else if (_edgeTriggered && !insideInteractive && (!_hasOpenOverlay) &&
+                else if (_edgeTriggered && !insideInteractive && !_hasOpenOverlay &&
                          (!withinX || pt.Y < _workBottomPx - hideOffsetPx || pt.Y > _workBottomPx + triggerBandPx * 2))
                 {
                     _edgeTriggered = false;
@@ -728,11 +926,10 @@ public partial class MainWindow : Window
                 }
             }
 
-            // Outside click detection — ignore our own process windows (tray menu / child WebView2 popups) & dialogs
             if (!_isDialogOpen && _hasOpenOverlay && isMouseDown && !_wasMouseDown && !insideInteractive &&
                 Environment.TickCount64 > _clickThroughGraceUntil)
             {
-                if (!IsPointOverOwnProcessWindow(pt))
+                if (!IsPointOverOwnOrWebViewWindow(pt))
                 {
                     SendEvent("outsideClick", new { });
                 }
@@ -746,14 +943,22 @@ public partial class MainWindow : Window
         _hitTestTimer.Start();
     }
 
-    private bool IsPointOverOwnProcessWindow(Win32Interop.POINT pt)
+    private bool IsPointOverOwnOrWebViewWindow(Win32Interop.POINT pt)
     {
         try
         {
             IntPtr target = Win32Interop.WindowFromPoint(pt);
             if (target == IntPtr.Zero) return false;
+
             Win32Interop.GetWindowThreadProcessId(target, out uint pid);
-            return pid == _currentPid;
+            if (pid == _currentPid) return true;
+
+            if (WebView.CoreWebView2 != null && pid == WebView.CoreWebView2.BrowserProcessId)
+                return true;
+
+            IntPtr rootOwner = Win32Interop.GetAncestor(target, Win32Interop.GA_ROOTOWNER);
+            IntPtr root = Win32Interop.GetAncestor(target, Win32Interop.GA_ROOT);
+            return rootOwner == _hwnd || root == _hwnd;
         }
         catch
         {
@@ -767,8 +972,7 @@ public partial class MainWindow : Window
         {
             if (_isClosing) return;
             PositionWindowOnPrimaryScreen();
-            RefreshWallpaperAsset();
-            SendEvent("backdropUpdated", new { backdropUrl = _wallpaperUrl, viewport = GetViewportMetrics() });
+            RefreshWallpaperAssetAsync(pushEvent: true);
         });
     }
 
@@ -779,8 +983,7 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() =>
             {
                 if (_isClosing) return;
-                RefreshWallpaperAsset();
-                SendEvent("backdropUpdated", new { backdropUrl = _wallpaperUrl, viewport = GetViewportMetrics() });
+                RefreshWallpaperAssetAsync(pushEvent: true);
             });
         }
         else if (e.Category == UserPreferenceCategory.General)
@@ -802,15 +1005,19 @@ public partial class MainWindow : Window
         {
             if (_isClosing) return;
             if (IsVisible) Hide();
-            else { Show(); Topmost = true; }
+            else
+            {
+                Show();
+                Topmost = true;
+                PositionWindowOnPrimaryScreen();
+            }
         });
 
         var refreshBg = new WinForms.ToolStripMenuItem("刷新壁纸背景");
         refreshBg.Click += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             if (_isClosing) return;
-            RefreshWallpaperAsset();
-            SendEvent("backdropUpdated", new { backdropUrl = _wallpaperUrl, viewport = GetViewportMetrics() });
+            RefreshWallpaperAssetAsync(pushEvent: true);
         });
 
         var openData = new WinForms.ToolStripMenuItem("打开配置目录 (data)");
@@ -861,7 +1068,11 @@ public partial class MainWindow : Window
         _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             if (_isClosing) return;
-            if (!IsVisible) Show();
+            if (!IsVisible)
+            {
+                Show();
+                PositionWindowOnPrimaryScreen();
+            }
             Topmost = true;
         });
     }
@@ -932,5 +1143,6 @@ public partial class MainWindow : Window
         _trayMenu?.Dispose();
         _trayMenu = null;
         WebView?.Dispose();
+        _liveCaptureGate.Dispose();
     }
 }

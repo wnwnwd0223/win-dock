@@ -43,6 +43,7 @@ interface SettingsOverlayProps {
   hotkeyRegistered: boolean
   backdropUrl: string | null
   viewport: ViewportMetrics | null
+  layoutKey?: string | number
   overlayRef: React.RefObject<HTMLDivElement | null>
   onUpdateSettings: (patch: Partial<DockSettings>) => void
   onPreviewDrawerAnimation: () => void
@@ -73,6 +74,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
   hotkeyRegistered,
   backdropUrl,
   viewport,
+  layoutKey,
   overlayRef,
   onUpdateSettings,
   onPreviewDrawerAnimation,
@@ -104,6 +106,15 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     ? 'border-sky-500 bg-sky-500/18 text-slate-900 shadow-[0_0_14px_rgba(14,165,233,0.22)]'
     : 'border-sky-400 bg-sky-500/22 text-white shadow-[0_0_16px_rgba(56,189,248,0.28)]'
 
+  const sliderTrackStyle = (val: number, min: number, max: number, disabled = false): React.CSSProperties => {
+    const pct = Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100))
+    const fill = disabled ? 'rgba(148,163,184,0.45)' : isLight ? '#0284c7' : '#38bdf8'
+    const rest = isLight ? 'rgba(15,23,42,0.14)' : 'rgba(255,255,255,0.16)'
+    return {
+      background: `linear-gradient(to right, ${fill} 0%, ${fill} ${pct}%, ${rest} ${pct}%, ${rest} 100%)`,
+    }
+  }
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 18, scale: 0.94 }}
@@ -123,6 +134,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         blurStrength={settings.blurStrength}
         refractionStrength={settings.refractionStrength}
         roundedClass={roundedClass}
+        layoutKey={layoutKey}
         contentClassName="p-4"
       >
         {/* Header + Animated Segmented Tabs */}
@@ -309,6 +321,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       max={0.88}
                       step={0.02}
                       value={settings.glassOpacity}
+                      style={sliderTrackStyle(settings.glassOpacity, 0.22, 0.88)}
                       onChange={(e) =>
                         onUpdateSettings({ glassOpacity: parseFloat(e.target.value) })
                       }
@@ -329,6 +342,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       max={38}
                       step={2}
                       value={settings.blurStrength}
+                      style={sliderTrackStyle(settings.blurStrength, 6, 38)}
                       onChange={(e) =>
                         onUpdateSettings({ blurStrength: parseInt(e.target.value, 10) })
                       }
@@ -350,6 +364,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       step={2}
                       disabled={!currentMaterialMeta.usesRefraction}
                       value={settings.refractionStrength}
+                      style={sliderTrackStyle(settings.refractionStrength, 0, 28, !currentMaterialMeta.usesRefraction)}
                       onChange={(e) =>
                         onUpdateSettings({ refractionStrength: parseInt(e.target.value, 10) })
                       }
@@ -588,6 +603,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       max={62}
                       step={2}
                       value={settings.iconSize}
+                      style={sliderTrackStyle(settings.iconSize, 38, 62)}
                       onChange={(e) =>
                         onUpdateSettings({ iconSize: parseInt(e.target.value, 10) })
                       }
@@ -608,6 +624,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       max={42}
                       step={2}
                       value={settings.bottomMargin}
+                      style={sliderTrackStyle(settings.bottomMargin, 4, 42)}
                       onChange={(e) =>
                         onUpdateSettings({ bottomMargin: parseInt(e.target.value, 10) })
                       }
