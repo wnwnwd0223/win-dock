@@ -35,7 +35,8 @@ import { GroupFolderIcon, GROUP_COLOR_MAP } from './GroupFolderIcon'
 
 const WAVE_SPREAD = 136
 const WAVE_MAX_SCALE = 1.4
-const WAVE_PUSH_FACTOR = 0.52
+const WAVE_PUSH_FACTOR = 0.4
+const WAVE_NEIGHBOR_RADIUS = WAVE_SPREAD * 1.85
 
 function bellWeight(distance: number): number {
   const ad = Math.abs(distance)
@@ -66,6 +67,7 @@ interface DockBarProps {
   showTooltips: boolean
   layoutKey?: string | number
   paused?: boolean
+  onBoundsChange?: () => void
   dockRef: React.RefObject<HTMLDivElement | null>
   onItemClick: (entry: DockEntry, restingCenterX: number) => void
   onItemContextMenu: (e: React.MouseEvent, entry: DockEntry) => void
@@ -124,6 +126,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     const [hovered, setHovered] = useState(false)
     const [dragOverGroup, setDragOverGroup] = useState(false)
     const [bouncing, setBouncing] = useState(false)
+    const [jellySettled, setJellySettled] = useState(false)
 
     const feel = getMotionFeel(motionFeel)
 
@@ -168,11 +171,19 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       restSpeed: 0.4,
     })
 
-    // Symmetric pure-GPU horizontal neighbor push so enlarged icons never collide
+    // Locally attenuated pure-GPU horizontal neighbor push:
+    // keeps nearby neighbors collision-free while distant icons stay rock-steady & edge icons never clip the divider!
     const rawPushX = useTransform(mouseX, (mx) => {
       if (!isWave || isDragging || isSortingDock || !Number.isFinite(mx)) return 0
       const centers = restingCentersRef.current
-      if (centers.length <= 1 || centers[index] === undefined) return 0
+      const myCenter = centers[index]
+      if (centers.length <= 1 || myCenter === undefined) return 0
+
+      const distMe = Math.abs(mx - myCenter)
+      if (distMe >= WAVE_NEIGHBOR_RADIUS) return 0
+      const attenCos = Math.cos((distMe / WAVE_NEIGHBOR_RADIUS) * Math.PI * 0.5)
+      const attenuation = attenCos * attenCos
+
       const extraUnit = baseSize * (WAVE_MAX_SCALE - 1) * WAVE_PUSH_FACTOR
       let leftSum = 0
       let rightSum = 0
@@ -183,7 +194,11 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
         if (j < index) leftSum += extraUnit * w
         else rightSum += extraUnit * w
       }
-      return (leftSum - rightSum) * 0.5
+      let shift = (leftSum - rightSum) * 0.5 * attenuation
+      // Soft clamp outward drift on first/last Dock items so they stay cleanly inside the glass pill & divider cushion
+      if (index === 0 && shift < -8) shift = -8
+      if (index === centers.length - 1 && shift > 8) shift = 8
+      return shift
     })
     const wavePushX = useSpring(rawPushX, {
       ...feel.dockSpring,
@@ -200,6 +215,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       e.stopPropagation()
       if (entry.type === 'app') {
         if (bounceTimerRef.current) window.clearTimeout(bounceTimerRef.current)
+        setJellySettled(true)
         setBouncing(true)
         bounceTimerRef.current = window.setTimeout(() => {
           setBouncing(false)
@@ -235,6 +251,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
 
     const handleMouseLeave = () => {
       setHovered(false)
+      setJellySettled(false)
       onHoverChange(null, index)
       cachedTiltRectRef.current = null
       rawTiltX.set(0)
@@ -265,11 +282,13 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       }
       switch (hoverEffect) {
         case 'jelly-bounce':
-          return {
-            y: -11,
-            scaleX: [null, 1.16, 0.94, 1.08],
-            scaleY: [null, 0.88, 1.16, 1.08],
-          }
+          return jellySettled
+            ? { y: -11, scaleX: 1.08, scaleY: 1.08 }
+            : {
+                y: -11,
+                scaleX: [null, 1.16, 0.94, 1.08],
+                scaleY: [null, 0.88, 1.16, 1.08],
+              }
         case 'float-glow':
           return { y: -9, scaleX: 1.09, scaleY: 1.09 }
         case 'tilt-3d':
@@ -554,6 +573,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     showTooltips,
     layoutKey,
     paused = false,
+    onBoundsChange,
     dockRef,
     onItemClick,
     onItemContextMenu,
@@ -574,6 +594,14 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     const slotElsRef = useRef<(HTMLDivElement | null)[]>([])
     const restingCentersRef = useRef<number[]>([])
     const dockLeftRef = useRef<number>(0)
+    const tooltipVisibleRef = useRef(false)
+    const hideTooltipTimerRef = useRef<number | null>(null)
+
+    useEffect(() => {
+      return () => {
+        if (hideTooltipTimerRef.current) window.clearTimeout(hideTooltipTimerRef.current)
+      }
+    }, [])
 
     const isLight = resolvedMode === 'light'
     const roundedClass = getCornerRadiusClass(cornerStyle, 'dock')
@@ -641,18 +669,31 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
       slotElsRef.current[index] = el
     }, [])
 
+    // Permanently stable callback -> never breaks React.memo(SortableDockItem);
+    // 75ms leave grace bridges the 10px icon gap so single Tooltip glides smoothly without flash-unmount!
     const handleHoverChange = useCallback(
       (entry: DockEntry | null, idx: number) => {
+        if (hideTooltipTimerRef.current) {
+          window.clearTimeout(hideTooltipTimerRef.current)
+          hideTooltipTimerRef.current = null
+        }
+
         if (!entry) {
-          setHoveredTooltip(null)
+          hideTooltipTimerRef.current = window.setTimeout(() => {
+            tooltipVisibleRef.current = false
+            setHoveredTooltip(null)
+            hideTooltipTimerRef.current = null
+          }, 75)
           return
         }
+
         const centerX = restingCentersRef.current[idx]
         if (typeof centerX === 'number') {
           const relX = centerX - dockLeftRef.current
-          if (!hoveredTooltip) rawTooltipX.jump(relX)
+          if (!tooltipVisibleRef.current) rawTooltipX.jump(relX)
           else rawTooltipX.set(relX)
         }
+        tooltipVisibleRef.current = true
         setHoveredTooltip({
           label: entry.name,
           count:
@@ -661,7 +702,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
               : undefined,
         })
       },
-      [hoveredTooltip, rawTooltipX]
+      [rawTooltipX]
     )
 
     const sensors = useSensors(
@@ -691,6 +732,11 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         onMouseMove={(e) => mouseX.set(e.clientX)}
         onMouseLeave={() => {
           mouseX.set(Infinity)
+          if (hideTooltipTimerRef.current) {
+            window.clearTimeout(hideTooltipTimerRef.current)
+            hideTooltipTimerRef.current = null
+          }
+          tooltipVisibleRef.current = false
           setHoveredTooltip(null)
         }}
         onContextMenu={(e) => {
@@ -762,6 +808,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
           roundedClass={roundedClass}
           layoutKey={layoutKey}
           paused={paused}
+          onBoundsChange={onBoundsChange}
           allowOverflow
           className={`transition-shadow duration-200 ${
             dragFileOverDock ? 'ring-2 ring-sky-400/90 shadow-[0_0_28px_rgba(56,189,248,0.45)]' : ''
@@ -773,6 +820,11 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
             collisionDetection={closestCenter}
             onDragStart={() => {
               setIsSortingDock(true)
+              if (hideTooltipTimerRef.current) {
+                window.clearTimeout(hideTooltipTimerRef.current)
+                hideTooltipTimerRef.current = null
+              }
+              tooltipVisibleRef.current = false
               setHoveredTooltip(null)
               mouseX.set(Infinity)
             }}
@@ -812,9 +864,9 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
             </SortableContext>
           </DndContext>
 
-          {/* Glass hairline divider */}
+          {/* Glass hairline divider with generous left cushion for magnified last icon */}
           <div
-            className={`mx-1 self-center h-7 w-[1px] rounded-full ${
+            className={`ml-2.5 mr-1 self-center h-7 w-[1px] rounded-full ${
               isLight ? 'bg-slate-900/15' : 'bg-white/20'
             }`}
           />

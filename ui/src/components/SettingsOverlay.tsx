@@ -44,6 +44,7 @@ interface SettingsOverlayProps {
   backdropUrl: string | null
   viewport: ViewportMetrics | null
   layoutKey?: string | number
+  onBoundsChange?: () => void
   overlayRef: React.RefObject<HTMLDivElement | null>
   onUpdateSettings: (patch: Partial<DockSettings>) => void
   onPreviewDrawerAnimation: () => void
@@ -75,6 +76,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
   backdropUrl,
   viewport,
   layoutKey,
+  onBoundsChange,
   overlayRef,
   onUpdateSettings,
   onPreviewDrawerAnimation,
@@ -97,6 +99,20 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     if (next === tab) return
     setTabDir(tabOrder.indexOf(next) > tabOrder.indexOf(tab) ? 1 : -1)
     setTab(next)
+  }
+
+  const tabVariants = {
+    initial: (dir: number) => ({ opacity: 0, x: dir * 14 }),
+    animate: {
+      opacity: 1,
+      x: 0,
+      transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] as const },
+    },
+    exit: (dir: number) => ({
+      opacity: 0,
+      x: -dir * 10,
+      transition: { duration: 0.08, ease: 'easeIn' as const },
+    }),
   }
 
   const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
@@ -143,6 +159,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         refractionStrength={settings.refractionStrength}
         roundedClass={roundedClass}
         layoutKey={layoutKey}
+        onBoundsChange={onBoundsChange}
         contentClassName="p-4"
       >
         {/* Header + Animated Segmented Tabs */}
@@ -205,15 +222,17 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
           </button>
         </div>
 
-        {/* Tab Body — direction-aware horizontal slide synced with top segmented pill */}
-        <div className="min-h-[304px] max-h-[344px] overflow-y-auto glass-scroll pr-0.5 text-[12px]">
-          <AnimatePresence mode="wait" initial={false}>
+        {/* Tab Body — custom(tabDir) variants guarantee true forward/backward exit direction + zero horizontal scrollbar flash */}
+        <div className="min-h-[304px] max-h-[344px] overflow-y-auto overflow-x-hidden glass-scroll pr-0.5 text-[12px]">
+          <AnimatePresence mode="wait" initial={false} custom={tabDir}>
             {tab === 'appearance' && (
               <motion.div
                 key="tab-appearance"
-                initial={{ opacity: 0, x: tabDir * 14 }}
-                animate={{ opacity: 1, x: 0, transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] } }}
-                exit={{ opacity: 0, x: -tabDir * 10, transition: { duration: 0.08, ease: 'easeIn' } }}
+                custom={tabDir}
+                variants={tabVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
                 className="space-y-3.5"
               >
                 {/* Color Mode + Corner Style */}
@@ -385,9 +404,11 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
             {tab === 'motion' && (
               <motion.div
                 key="tab-motion"
-                initial={{ opacity: 0, x: tabDir * 14 }}
-                animate={{ opacity: 1, x: 0, transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] } }}
-                exit={{ opacity: 0, x: -tabDir * 10, transition: { duration: 0.08, ease: 'easeIn' } }}
+                custom={tabDir}
+                variants={tabVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
                 className="space-y-3.5"
               >
                 {/* Hover effects (5 choices + 1 live-feel hint card for balanced 3x2 grid) */}
@@ -550,9 +571,11 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
             {tab === 'system' && (
               <motion.div
                 key="tab-system"
-                initial={{ opacity: 0, x: tabDir * 14 }}
-                animate={{ opacity: 1, x: 0, transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] } }}
-                exit={{ opacity: 0, x: -tabDir * 10, transition: { duration: 0.08, ease: 'easeIn' } }}
+                custom={tabDir}
+                variants={tabVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
                 className="space-y-3.5"
               >
                 {/* Backdrop mode — theme-aware card styling */}

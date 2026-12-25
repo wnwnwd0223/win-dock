@@ -422,6 +422,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         refractionStrength={refractionStrength}
         roundedClass={roundedClass}
         layoutKey={layoutKey}
+        onBoundsChange={onSyncRects}
         className={`transition-shadow duration-200 ${
           dragOver ? 'ring-2 ring-sky-400 shadow-[0_0_32px_rgba(56,189,248,0.42)]' : ''
         }`}
@@ -597,8 +598,8 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
           </div>
         </div>
 
-        {/* Apps Grid: mode="popLayout" eliminates blank switching hole; pure-GPU bloom veil replaces per-frame filter:blur */}
-        <div className="relative">
+        {/* Apps Grid: overflow-hidden clips exiting wide content cleanly; pt-1.5 prevents Row 1 hover clip */}
+        <div className="relative overflow-hidden">
           {drawerAnimation === 'blur-bloom' && (
             <motion.div
               key={`bloom-veil-${group.id}`}
@@ -626,7 +627,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, y: -4, transition: { duration: 0.08, ease: 'easeIn' } }}
               transition={{ duration: drawerAnimation === 'blur-bloom' ? 0.2 : 0.14, ease: [0.22, 1, 0.36, 1] }}
-              className="max-h-[300px] overflow-y-auto glass-scroll pr-1"
+              className="w-full pt-1.5 max-h-[304px] overflow-y-auto glass-scroll pr-1"
             >
             <DndContext
               sensors={sensors}

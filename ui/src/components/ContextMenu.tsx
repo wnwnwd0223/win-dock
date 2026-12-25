@@ -18,6 +18,7 @@ interface ContextMenuProps {
   motionFeel: MotionFeel
   items: ContextMenuItem[]
   menuRef: React.RefObject<HTMLDivElement | null>
+  onSyncRects?: () => void
   onClose: () => void
 }
 
@@ -28,6 +29,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   motionFeel,
   items,
   menuRef,
+  onSyncRects,
   onClose,
 }) => {
   const isLight = resolvedMode === 'light'
@@ -39,12 +41,12 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     origin: 'left bottom',
   })
 
+  // Measure transform-immune offsetWidth/offsetHeight so initial scale(0.9) never skews placement!
   useLayoutEffect(() => {
     const el = menuRef.current
     if (!el) return
-    const rect = el.getBoundingClientRect()
-    const w = rect.width || 208
-    const h = rect.height || items.length * 34 + 16
+    const w = el.offsetWidth || 208
+    const h = el.offsetHeight || items.length * 34 + 16
 
     const openRight = x + w + 12 <= window.innerWidth
     const left = openRight
@@ -58,7 +60,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
     const origin = `${openRight ? 'left' : 'right'} ${openUp ? 'bottom' : 'top'}`
     setLayout({ left, top, origin })
-  }, [x, y, items.length, menuRef])
+    onSyncRects?.()
+    const raf = requestAnimationFrame(() => onSyncRects?.())
+    return () => cancelAnimationFrame(raf)
+  }, [x, y, items.length, menuRef, onSyncRects])
 
   return (
     <motion.div

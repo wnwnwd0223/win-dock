@@ -25,6 +25,8 @@ interface LiquidGlassSurfaceProps {
   layoutKey?: string | number
   /** Pause continuous background animations (e.g. aurora) while hidden */
   paused?: boolean
+  /** Notifies parent (e.g. App Win32 hit-rect sync) whenever surface mounts or changes size */
+  onBoundsChange?: () => void
 }
 
 let cachedRefractMapUrl: string | null = null
@@ -50,13 +52,13 @@ function getStaticRefractionMapUrl(): string {
     const ny = y / size
     for (let x = 0; x < size; x++) {
       const nx = x / size
-      // Smooth organic dual-harmonic liquid lens field (zero harsh high-frequency noise)
+      // Strictly integer-period harmonics so feTile wraps 100% seamlessly with zero anisotropic stretch!
       const dx =
-        Math.sin(nx * twoPi * 1.5 + Math.cos(ny * twoPi * 1.2) * 0.9) * 0.55 +
-        Math.cos((nx + ny) * twoPi * 2.0) * 0.25
+        Math.sin(nx * twoPi * 1 + Math.cos(ny * twoPi * 1) * 0.85) * 0.55 +
+        Math.cos((nx + ny) * twoPi * 2) * 0.22
       const dy =
-        Math.cos(ny * twoPi * 1.5 + Math.sin(nx * twoPi * 1.3) * 0.9) * 0.55 +
-        Math.sin((nx - ny) * twoPi * 2.0) * 0.25
+        Math.cos(ny * twoPi * 1 + Math.sin(nx * twoPi * 1) * 0.85) * 0.55 +
+        Math.sin((nx - ny) * twoPi * 2) * 0.22
 
       const idx = (y * size + x) * 4
       data[idx] = Math.max(0, Math.min(255, Math.round(128 + dx * 96)))
@@ -84,8 +86,13 @@ export function getUntransformedViewportRect(el: HTMLElement): {
   let y = 0
   let cur: HTMLElement | null = el
   while (cur) {
-    x += cur.offsetLeft - cur.scrollLeft + cur.clientLeft
-    y += cur.offsetTop - cur.scrollTop + cur.clientTop
+    if (cur === el) {
+      x += cur.offsetLeft
+      y += cur.offsetTop
+    } else {
+      x += cur.offsetLeft - cur.scrollLeft + cur.clientLeft
+      y += cur.offsetTop - cur.scrollTop + cur.clientTop
+    }
     cur = cur.offsetParent as HTMLElement | null
   }
   return {
@@ -111,9 +118,14 @@ export const LiquidGlassFilterDefs: React.FC<{ refractionStrength: number }> = R
           <filter id="liquid-glass-refract" x="-10%" y="-10%" width="120%" height="120%">
             <feImage
               href={mapUrl}
+              x="0"
+              y="0"
+              width="256"
+              height="256"
               preserveAspectRatio="none"
-              result="smoothNoise"
+              result="tile"
             />
+            <feTile in="tile" result="smoothNoise" />
             <feDisplacementMap
               in="SourceGraphic"
               in2="smoothNoise"
@@ -203,13 +215,20 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     allowOverflow = false,
     layoutKey,
     paused = false,
+    onBoundsChange,
   }) => {
     const internalRef = useRef<HTMLDivElement | null>(null)
     const containerRef = surfaceRef ?? internalRef
     const glowRef = useRef<HTMLDivElement | null>(null)
-    const cachedBoxRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
+    const measuredRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
       null
     )
+    const glowBoxRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
+      null
+    )
+    const onBoundsChangeRef = useRef(onBoundsChange)
+    onBoundsChangeRef.current = onBoundsChange
+
     const [rect, setRect] = useState<{
       left: number
       top: number
@@ -222,7 +241,9 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
       if (!el) return
       const r = getUntransformedViewportRect(el)
       if (r.width < 10 || r.height < 10) return
-      const prev = cachedBoxRef.current
+      glowBoxRef.current = r
+      onBoundsChangeRef.current?.()
+      const prev = measuredRectRef.current
       if (
         prev &&
         Math.abs(prev.left - r.left) < 1 &&
@@ -232,7 +253,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
       ) {
         return
       }
-      cachedBoxRef.current = r
+      measuredRectRef.current = r
       setRect(r)
     }
 
@@ -289,19 +310,18 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     const tintBackground = getTintGradient(material, isLight, opacity)
     const rimClass = getRimClass(material, isLight)
 
-    // Pure-GPU cursor specular sheen: cache bounds on enter, translate3d a static 520x520 radial blob on move (0 Paint!)
+    // Pure-GPU cursor specular sheen using transform-immune layout coords (never skewed during spring/autoHide!)
     const handleMouseEnter = () => {
       const el = containerRef.current
       if (el) {
-        const r = el.getBoundingClientRect()
-        cachedBoxRef.current = { left: r.left, top: r.top, width: r.width, height: r.height }
+        glowBoxRef.current = getUntransformedViewportRect(el)
       }
       if (glowRef.current) glowRef.current.style.opacity = '1'
     }
 
     const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
       const glow = glowRef.current
-      const box = cachedBoxRef.current
+      const box = glowBoxRef.current
       if (!glow || !box) return
       const x = e.clientX - box.left - 260
       const y = e.clientY - box.top - 260

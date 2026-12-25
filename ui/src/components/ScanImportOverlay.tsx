@@ -30,6 +30,7 @@ interface ScanImportOverlayProps {
   cornerStyle: CornerStyle
   motionFeel: MotionFeel
   layoutKey?: string | number
+  onBoundsChange?: () => void
   overlayRef: React.RefObject<HTMLDivElement | null>
   onImport: (targetGroupId: string | null, items: DockAppItem[]) => void
   onClose: () => void
@@ -50,6 +51,7 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
   cornerStyle,
   motionFeel,
   layoutKey,
+  onBoundsChange,
   overlayRef,
   onImport,
   onClose,
@@ -141,6 +143,7 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
         refractionStrength={refractionStrength}
         roundedClass={roundedClass}
         layoutKey={layoutKey}
+        onBoundsChange={onBoundsChange}
         contentClassName="p-4"
       >
         <div className="flex items-center justify-between mb-3">

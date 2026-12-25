@@ -32,6 +32,7 @@ interface SearchOverlayProps {
   cornerStyle: CornerStyle
   motionFeel: MotionFeel
   layoutKey?: string | number
+  onBoundsChange?: () => void
   overlayRef: React.RefObject<HTMLDivElement | null>
   onLaunch: (app: DockAppItem) => void
   onClose: () => void
@@ -50,6 +51,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
   cornerStyle,
   motionFeel,
   layoutKey,
+  onBoundsChange,
   overlayRef,
   onLaunch,
   onClose,
@@ -138,6 +140,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
         refractionStrength={refractionStrength}
         roundedClass={roundedClass}
         layoutKey={layoutKey}
+        onBoundsChange={onBoundsChange}
         contentClassName="p-3"
       >
         <div
