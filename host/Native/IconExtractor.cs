@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -12,12 +14,44 @@ public static class IconExtractor
 {
     private const int SIIGBF_BIGGERSIZEOK = 0x00;
     private const int SIIGBF_ICONONLY = 0x04;
+    private const uint BI_RGB = 0;
+    private const uint DIB_RGB_COLORS = 0;
+
+    private static readonly ConcurrentDictionary<string, object> PathLocks = new();
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SIZE
     {
         public int cx;
         public int cy;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAP
+    {
+        public int bmType;
+        public int bmWidth;
+        public int bmHeight;
+        public int bmWidthBytes;
+        public ushort bmPlanes;
+        public ushort bmBitsPixel;
+        public IntPtr bmBits;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
     }
 
     [ComImport]
@@ -37,129 +71,271 @@ public static class IconExtractor
         [Out, MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory ppv);
 
     [DllImport("gdi32.dll")]
+    private static extern int GetObject(IntPtr hObject, int cbBuffer, out BITMAP lpvObject);
+
+    [DllImport("gdi32.dll")]
+    private static extern int GetDIBits(
+        IntPtr hdc,
+        IntPtr hbm,
+        uint start,
+        uint cLines,
+        [Out] byte[] lpvBits,
+        ref BITMAPINFOHEADER lpbmi,
+        uint usage);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DeleteObject(IntPtr hObject);
 
-    public static string? ExtractIconToCache(string filePath, string iconsDir, int size = 256)
+    public static string? ExtractIconToCache(string filePath, string iconsDir, int size = 256, bool forceRefresh = false)
     {
         if (string.IsNullOrWhiteSpace(filePath)) return null;
         if (!File.Exists(filePath) && !Directory.Exists(filePath)) return null;
 
-        Directory.CreateDirectory(iconsDir);
-        string hash = ComputeHash(filePath.ToLowerInvariant());
-        string fileName = $"{hash}.png";
-        string outputPath = Path.Combine(iconsDir, fileName);
-
-        if (File.Exists(outputPath) && new FileInfo(outputPath).Length > 0)
+        string normalizedPath;
+        try
         {
-            return $"https://glassdock.assets/icons/{fileName}";
+            normalizedPath = Path.GetFullPath(filePath).TrimEnd('\\', '/');
+        }
+        catch
+        {
+            normalizedPath = filePath.Trim();
         }
 
+        Directory.CreateDirectory(iconsDir);
+        string hash = ComputeHash(normalizedPath.ToLowerInvariant());
+        var gate = PathLocks.GetOrAdd(hash, _ => new object());
+
+        lock (gate)
+        {
+            string stableFileName = $"{hash}_{size}.png";
+            string stablePath = Path.Combine(iconsDir, stableFileName);
+
+            if (!forceRefresh)
+            {
+                // Prefer most recent versioned file if user previously force-refreshed
+                try
+                {
+                    var latest = Directory.EnumerateFiles(iconsDir, $"{hash}_{size}*.png")
+                        .OrderByDescending(File.GetLastWriteTimeUtc)
+                        .FirstOrDefault();
+                    if (latest != null && new FileInfo(latest).Length > 0)
+                    {
+                        return $"https://glassdock.assets/icons/{Path.GetFileName(latest)}";
+                    }
+                }
+                catch { }
+            }
+
+            string targetFileName = forceRefresh
+                ? $"{hash}_{size}_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.png"
+                : stableFileName;
+            string outputPath = Path.Combine(iconsDir, targetFileName);
+            string tempPath = outputPath + ".tmp";
+
+            bool extracted = TryExtractWithShellFactory(normalizedPath, size, tempPath)
+                          || TryExtractWithAssociatedIcon(normalizedPath, tempPath);
+
+            if (!extracted)
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                return File.Exists(stablePath) ? $"https://glassdock.assets/icons/{stableFileName}" : null;
+            }
+
+            try
+            {
+                File.Move(tempPath, outputPath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                return null;
+            }
+
+            if (forceRefresh)
+            {
+                // Best-effort cleanup of older cached versions for this hash
+                try
+                {
+                    foreach (var oldFile in Directory.EnumerateFiles(iconsDir, $"{hash}_*.png"))
+                    {
+                        if (!string.Equals(oldFile, outputPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { File.Delete(oldFile); } catch { }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return $"https://glassdock.assets/icons/{targetFileName}";
+        }
+    }
+
+    private static bool TryExtractWithShellFactory(string path, int size, string outputPath)
+    {
+        IShellItemImageFactory? factory = null;
         try
         {
             var factoryGuid = new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b");
-            int hr = SHCreateItemFromParsingName(filePath, IntPtr.Zero, factoryGuid, out var factory);
-            if (hr == 0 && factory != null)
+            int hr = SHCreateItemFromParsingName(path, IntPtr.Zero, factoryGuid, out factory);
+            if (hr != 0 || factory == null) return false;
+
+            var desired = new SIZE { cx = size, cy = size };
+            IntPtr hBitmap = IntPtr.Zero;
+            int hrImg = factory.GetImage(desired, SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY, out hBitmap);
+            if (hrImg != 0 || hBitmap == IntPtr.Zero)
+            {
+                if (hBitmap != IntPtr.Zero)
+                {
+                    DeleteObject(hBitmap);
+                    hBitmap = IntPtr.Zero;
+                }
+                hrImg = factory.GetImage(desired, SIIGBF_BIGGERSIZEOK, out hBitmap);
+            }
+
+            if (hrImg == 0 && hBitmap != IntPtr.Zero)
             {
                 try
                 {
-                    var desired = new SIZE { cx = size, cy = size };
-                    int hrImg = factory.GetImage(desired, SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY, out IntPtr hBitmap);
-                    if (hrImg != 0 || hBitmap == IntPtr.Zero)
+                    using var bmp = CreateTrueAlphaBitmapFromHBitmap(hBitmap);
+                    if (bmp != null)
                     {
-                        hrImg = factory.GetImage(desired, SIIGBF_BIGGERSIZEOK, out hBitmap);
-                    }
-
-                    if (hrImg == 0 && hBitmap != IntPtr.Zero)
-                    {
-                        try
-                        {
-                            using var bmp = CreateAlphaBitmapFromHBitmap(hBitmap);
-                            bmp.Save(outputPath, ImageFormat.Png);
-                            return $"https://glassdock.assets/icons/{fileName}";
-                        }
-                        finally
-                        {
-                            DeleteObject(hBitmap);
-                        }
+                        bmp.Save(outputPath, ImageFormat.Png);
+                        return true;
                     }
                 }
                 finally
                 {
-                    Marshal.ReleaseComObject(factory);
+                    DeleteObject(hBitmap);
                 }
+            }
+            else if (hBitmap != IntPtr.Zero)
+            {
+                DeleteObject(hBitmap);
             }
         }
         catch
         {
-            // Fallback below
-        }
-
-        try
-        {
-            if (File.Exists(filePath))
-            {
-                using var ico = Icon.ExtractAssociatedIcon(filePath);
-                if (ico != null)
-                {
-                    using var bmp = ico.ToBitmap();
-                    bmp.Save(outputPath, ImageFormat.Png);
-                    return $"https://glassdock.assets/icons/{fileName}";
-                }
-            }
-        }
-        catch
-        {
-            // Ignore extraction error
-        }
-
-        return null;
-    }
-
-    private static Bitmap CreateAlphaBitmapFromHBitmap(IntPtr hBitmap)
-    {
-        using var src = Image.FromHbitmap(hBitmap);
-        var bounds = new Rectangle(0, 0, src.Width, src.Height);
-        var srcData = src.LockBits(bounds, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-        try
-        {
-            var dest = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppArgb);
-            var destData = dest.LockBits(bounds, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-            try
-            {
-                int byteCount = Math.Abs(srcData.Stride) * src.Height;
-                byte[] buffer = new byte[byteCount];
-                Marshal.Copy(srcData.Scan0, buffer, 0, byteCount);
-
-                bool hasAlpha = false;
-                for (int i = 3; i < buffer.Length; i += 4)
-                {
-                    if (buffer[i] != 0)
-                    {
-                        hasAlpha = true;
-                        break;
-                    }
-                }
-
-                if (!hasAlpha)
-                {
-                    for (int i = 3; i < buffer.Length; i += 4)
-                    {
-                        buffer[i] = 255;
-                    }
-                }
-
-                Marshal.Copy(buffer, 0, destData.Scan0, byteCount);
-            }
-            finally
-            {
-                dest.UnlockBits(destData);
-            }
-            return dest;
+            // Fallback to associated icon
         }
         finally
         {
-            src.UnlockBits(srcData);
+            if (factory != null)
+            {
+                try { Marshal.ReleaseComObject(factory); } catch { }
+            }
+        }
+        return false;
+    }
+
+    private static bool TryExtractWithAssociatedIcon(string path, string outputPath)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            using var ico = Icon.ExtractAssociatedIcon(path);
+            if (ico == null) return false;
+            using var bmp = ico.ToBitmap();
+            bmp.Save(outputPath, ImageFormat.Png);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Reads raw 32bpp BGRA pixels via GetDIBits to preserve true Win11 per-pixel alpha transparency
+    /// (unlike GDI+ Image.FromHbitmap which strips the alpha channel).
+    /// </summary>
+    private static Bitmap? CreateTrueAlphaBitmapFromHBitmap(IntPtr hBitmap)
+    {
+        if (GetObject(hBitmap, Marshal.SizeOf<BITMAP>(), out var bm) == 0)
+            return null;
+
+        int width = bm.bmWidth;
+        int height = bm.bmHeight;
+        if (width <= 0 || height <= 0) return null;
+
+        var bmi = new BITMAPINFOHEADER
+        {
+            biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+            biWidth = width,
+            biHeight = -height, // top-down DIB
+            biPlanes = 1,
+            biBitCount = 32,
+            biCompression = BI_RGB
+        };
+
+        byte[] pixels = new byte[width * height * 4];
+        IntPtr hdc = GetDC(IntPtr.Zero);
+        int lines;
+        try
+        {
+            lines = GetDIBits(hdc, hBitmap, 0, (uint)height, pixels, ref bmi, DIB_RGB_COLORS);
+        }
+        finally
+        {
+            ReleaseDC(IntPtr.Zero, hdc);
+        }
+
+        if (lines == 0) return null;
+
+        bool hasAlpha = false;
+        for (int i = 3; i < pixels.Length; i += 4)
+        {
+            if (pixels[i] != 0)
+            {
+                hasAlpha = true;
+                break;
+            }
+        }
+        if (!hasAlpha)
+        {
+            for (int i = 3; i < pixels.Length; i += 4)
+            {
+                pixels[i] = 255;
+            }
+        }
+
+        var dest = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        try
+        {
+            var rect = new Rectangle(0, 0, width, height);
+            var data = dest.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int rowBytes = width * 4;
+                if (data.Stride == rowBytes)
+                {
+                    Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
+                }
+                else
+                {
+                    for (int y = 0; y < height; y++)
+                    {
+                        Marshal.Copy(pixels, y * rowBytes, IntPtr.Add(data.Scan0, y * data.Stride), rowBytes);
+                    }
+                }
+            }
+            finally
+            {
+                dest.UnlockBits(data);
+            }
+            return dest;
+        }
+        catch
+        {
+            dest.Dispose();
+            return null;
         }
     }
 

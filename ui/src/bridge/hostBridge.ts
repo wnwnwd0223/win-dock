@@ -2,6 +2,7 @@ import type {
   BackdropMode,
   DockAppItem,
   DockConfig,
+  DockSettings,
   InitStatePayload,
   InteractiveRect,
   ScannedShortcut,
@@ -25,17 +26,28 @@ type EventHandler = (payload: any) => void
 
 const isWebViewHost = () => Boolean(window.chrome?.webview)
 
+export const DEFAULT_SETTINGS: DockSettings = {
+  colorMode: 'dark',
+  material: 'liquid-glass',
+  backdropMode: 'wallpaper',
+  hoverEffect: 'macos-wave',
+  drawerAnimation: 'liquid-pop',
+  motionFeel: 'silky',
+  cornerStyle: 'rounded',
+  autoHide: false,
+  showReflection: true,
+  showTooltips: true,
+  globalHotkeyEnabled: true,
+  iconSize: 48,
+  bottomMargin: 12,
+  glassOpacity: 0.68,
+  blurStrength: 20,
+  refractionStrength: 14,
+}
+
 const MOCK_DEFAULT_CONFIG: DockConfig = {
-  version: 1,
-  settings: {
-    theme: 'liquid-dark',
-    backdropMode: 'wallpaper',
-    autoHide: false,
-    magnification: true,
-    iconSize: 48,
-    bottomMargin: 12,
-    glassOpacity: 0.72,
-  },
+  version: 2,
+  settings: DEFAULT_SETTINGS,
   items: [
     {
       id: 'grp-default',
@@ -54,6 +66,15 @@ const MOCK_DEFAULT_CONFIG: DockConfig = {
       iconUrl: '',
     },
   ],
+}
+
+function normalizeConfig(raw: Partial<DockConfig> | undefined): DockConfig {
+  const base = raw ?? MOCK_DEFAULT_CONFIG
+  return {
+    version: base.version ?? 2,
+    settings: { ...DEFAULT_SETTINGS, ...(base.settings ?? {}) },
+    items: Array.isArray(base.items) ? base.items : MOCK_DEFAULT_CONFIG.items,
+  }
 }
 
 class HostBridge {
@@ -99,13 +120,25 @@ class HostBridge {
     }
   }
 
-  private request<T = any>(type: string, payload?: unknown): Promise<T> {
+  private request<T = any>(type: string, payload?: unknown, timeoutMs = 15000): Promise<T> {
     if (!isWebViewHost()) {
       return Promise.resolve({} as T)
     }
     const id = `req_${++this.seq}_${Date.now()}`
     return new Promise<T>((resolve) => {
-      this.pending.set(id, resolve)
+      let timer: number | undefined
+      if (timeoutMs > 0) {
+        timer = window.setTimeout(() => {
+          if (this.pending.has(id)) {
+            this.pending.delete(id)
+            resolve({ ok: false, error: 'timeout' } as T)
+          }
+        }, timeoutMs)
+      }
+      this.pending.set(id, (res) => {
+        if (timer !== undefined) window.clearTimeout(timer)
+        resolve(res)
+      })
       window.chrome!.webview!.postMessage(JSON.stringify({ id, type, payload }))
     })
   }
@@ -117,8 +150,9 @@ class HostBridge {
 
   public async getInitState(): Promise<InitStatePayload> {
     if (!isWebViewHost()) {
-      const saved = localStorage.getItem('glassdock_preview_config')
-      const config: DockConfig = saved ? JSON.parse(saved) : MOCK_DEFAULT_CONFIG
+      const saved = localStorage.getItem('glassdock_preview_config_v2')
+      const config = normalizeConfig(saved ? JSON.parse(saved) : undefined)
+      const prefersLight = window.matchMedia?.('(prefers-color-scheme: light)').matches ?? false
       return {
         config,
         wallpaperUrl: null,
@@ -132,17 +166,23 @@ class HostBridge {
           dpiScale: window.devicePixelRatio || 1,
         },
         autoStart: false,
+        systemLight: prefersLight,
+        hotkeyRegistered: true,
       }
     }
-    return this.request<InitStatePayload>('getInitState')
+    const res = await this.request<InitStatePayload>('getInitState')
+    return {
+      ...res,
+      config: normalizeConfig(res.config),
+    }
   }
 
-  public async saveConfig(config: DockConfig): Promise<void> {
+  public async saveConfig(config: DockConfig): Promise<{ ok?: boolean; hotkeyRegistered?: boolean }> {
     if (!isWebViewHost()) {
-      localStorage.setItem('glassdock_preview_config', JSON.stringify(config))
-      return
+      localStorage.setItem('glassdock_preview_config_v2', JSON.stringify(config))
+      return { ok: true, hotkeyRegistered: config.settings.globalHotkeyEnabled }
     }
-    await this.request('saveConfig', config)
+    return this.request('saveConfig', config)
   }
 
   public setInteractiveRects(rects: InteractiveRect[], hasOpenOverlay: boolean): void {
@@ -158,14 +198,19 @@ class HostBridge {
     await this.request('openLocation', { path })
   }
 
+  public async refreshIcon(path: string): Promise<{ iconUrl: string }> {
+    if (!isWebViewHost()) return { iconUrl: '' }
+    return this.request('refreshIcon', { path })
+  }
+
   public async pickFiles(): Promise<{ items: DockAppItem[] }> {
     if (!isWebViewHost()) return { items: [] }
-    return this.request('pickFiles')
+    return this.request('pickFiles', undefined, 0)
   }
 
   public async pickFolder(): Promise<{ items: DockAppItem[] }> {
     if (!isWebViewHost()) return { items: [] }
-    return this.request('pickFolder')
+    return this.request('pickFolder', undefined, 0)
   }
 
   public dropFiles(files: FileList, targetGroupId: string | null): void {

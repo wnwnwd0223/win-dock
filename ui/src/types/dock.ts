@@ -1,5 +1,31 @@
-export type GlassTheme = 'liquid-dark' | 'liquid-light' | 'acrylic-dark'
+export type ColorMode = 'dark' | 'light' | 'system'
+export type ResolvedColorMode = 'dark' | 'light'
+
+export type GlassMaterial =
+  | 'liquid-glass'
+  | 'crystal-clear'
+  | 'frosted-acrylic'
+  | 'mica-silk'
+  | 'aurora-prism'
+  | 'obsidian-ceramic'
+
 export type BackdropMode = 'wallpaper' | 'live'
+
+export type HoverEffect =
+  | 'macos-wave'
+  | 'jelly-bounce'
+  | 'float-glow'
+  | 'tilt-3d'
+  | 'minimal-scale'
+
+export type DrawerAnimation =
+  | 'liquid-pop'
+  | 'smooth-slide'
+  | 'blur-bloom'
+  | 'snappy-fade'
+
+export type MotionFeel = 'silky' | 'bouncy' | 'crisp'
+export type CornerStyle = 'pill' | 'rounded' | 'sharp'
 export type GroupColor = 'amber' | 'sky' | 'violet' | 'emerald' | 'rose' | 'silver'
 
 export interface DockAppItem {
@@ -20,13 +46,22 @@ export interface DockEntry {
 }
 
 export interface DockSettings {
-  theme: GlassTheme
+  colorMode: ColorMode
+  material: GlassMaterial
   backdropMode: BackdropMode
+  hoverEffect: HoverEffect
+  drawerAnimation: DrawerAnimation
+  motionFeel: MotionFeel
+  cornerStyle: CornerStyle
   autoHide: boolean
-  magnification: boolean
+  showReflection: boolean
+  showTooltips: boolean
+  globalHotkeyEnabled: boolean
   iconSize: number
   bottomMargin: number
   glassOpacity: number
+  blurStrength: number
+  refractionStrength: number
 }
 
 export interface DockConfig {
@@ -64,4 +99,6 @@ export interface InitStatePayload {
   wallpaperUrl: string | null
   viewport: ViewportMetrics
   autoStart: boolean
+  systemLight: boolean
+  hotkeyRegistered: boolean
 }

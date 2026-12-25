@@ -1,18 +1,34 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { motion } from 'motion/react'
 import { AppWindow, Check, Loader2, Search, Sparkles, X } from 'lucide-react'
-import type { BackdropMode, DockAppItem, GlassTheme, ScannedShortcut, ViewportMetrics } from '../types/dock'
+import type {
+  BackdropMode,
+  CornerStyle,
+  DockAppItem,
+  GlassMaterial,
+  MotionFeel,
+  ResolvedColorMode,
+  ScannedShortcut,
+  ViewportMetrics,
+} from '../types/dock'
 import { hostBridge } from '../bridge/hostBridge'
+import { getCornerRadiusClass, getMotionFeel } from '../theme/designTokens'
 import { LiquidGlassSurface } from './LiquidGlassSurface'
 
 interface ScanImportOverlayProps {
   targetGroupId: string | null
   targetGroupName: string
-  theme: GlassTheme
+  existingPaths: Set<string>
+  material: GlassMaterial
+  resolvedMode: ResolvedColorMode
   backdropUrl: string | null
   backdropMode: BackdropMode
   viewport: ViewportMetrics | null
   glassOpacity: number
+  blurStrength: number
+  refractionStrength: number
+  cornerStyle: CornerStyle
+  motionFeel: MotionFeel
   overlayRef: React.RefObject<HTMLDivElement | null>
   onImport: (targetGroupId: string | null, items: DockAppItem[]) => void
   onClose: () => void
@@ -21,16 +37,24 @@ interface ScanImportOverlayProps {
 export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
   targetGroupId,
   targetGroupName,
-  theme,
+  existingPaths,
+  material,
+  resolvedMode,
   backdropUrl,
   backdropMode,
   viewport,
   glassOpacity,
+  blurStrength,
+  refractionStrength,
+  cornerStyle,
+  motionFeel,
   overlayRef,
   onImport,
   onClose,
 }) => {
-  const isLight = theme === 'liquid-light'
+  const isLight = resolvedMode === 'light'
+  const feel = getMotionFeel(motionFeel)
+  const roundedClass = getCornerRadiusClass(cornerStyle, 'panel')
   const [loading, setLoading] = useState(true)
   const [shortcuts, setShortcuts] = useState<ScannedShortcut[]>([])
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set())
@@ -57,13 +81,27 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
     )
   }, [shortcuts, query])
 
+  const selectableFiltered = useMemo(
+    () => filtered.filter((s) => !existingPaths.has(s.path.toLowerCase())),
+    [filtered, existingPaths]
+  )
+
   const togglePath = (path: string) => {
+    if (existingPaths.has(path.toLowerCase())) return
     setSelectedPaths((prev) => {
       const next = new Set(prev)
       if (next.has(path)) next.delete(path)
       else next.add(path)
       return next
     })
+  }
+
+  const handleToggleSelectAll = () => {
+    if (selectedPaths.size > 0) {
+      setSelectedPaths(new Set())
+    } else {
+      setSelectedPaths(new Set(selectableFiltered.map((s) => s.path)))
+    }
   }
 
   const handleConfirm = () => {
@@ -86,22 +124,25 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
       initial={{ opacity: 0, y: 20, scale: 0.94 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 12, scale: 0.95 }}
-      transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-      className="w-[min(92vw,680px)]"
+      transition={{ type: 'spring', ...feel.spring }}
+      className="pointer-events-auto w-[min(92vw,680px)]"
     >
       <LiquidGlassSurface
         surfaceRef={overlayRef}
-        theme={theme}
+        material={material}
+        resolvedMode={resolvedMode}
         backdropUrl={backdropUrl}
         backdropMode={backdropMode}
         viewport={viewport}
         opacity={glassOpacity}
-        roundedClass="rounded-[24px]"
+        blurStrength={blurStrength}
+        refractionStrength={refractionStrength}
+        roundedClass={roundedClass}
         contentClassName="p-4"
       >
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-amber-400" />
+            <Sparkles className={`w-4 h-4 ${isLight ? 'text-amber-600' : 'text-amber-400'}`} />
             <h3 className={`text-[14px] font-semibold ${isLight ? 'text-slate-800' : 'text-white/95'}`}>
               批量导入快捷方式到「{targetGroupName}」
             </h3>
@@ -109,65 +150,95 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer ${
-              isLight ? 'bg-slate-900/8 text-slate-700' : 'bg-white/10 text-white/80'
+            className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+              isLight
+                ? 'bg-slate-900/8 hover:bg-slate-900/15 text-slate-700'
+                : 'bg-white/10 hover:bg-white/20 text-white/80'
             }`}
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Search box */}
-        <div
-          className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border mb-3 ${
-            isLight
-              ? 'bg-white/60 border-slate-900/10 text-slate-800'
-              : 'bg-white/8 border-white/14 text-white'
-          }`}
-        >
-          <Search className="w-4 h-4 opacity-65" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="筛选桌面 / 开始菜单里的软件..."
-            className="w-full bg-transparent outline-none text-[12.5px] placeholder:opacity-55"
-          />
+        <div className="flex items-center gap-2 mb-3">
+          <div
+            className={`flex-1 flex items-center gap-2 px-3 py-1.5 rounded-xl border ${
+              isLight
+                ? 'bg-white/65 border-slate-900/10 text-slate-800'
+                : 'bg-white/8 border-white/14 text-white'
+            }`}
+          >
+            <Search className="w-4 h-4 opacity-65 shrink-0" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="筛选桌面 / 开始菜单里的软件..."
+              className="w-full bg-transparent outline-none text-[12.5px] placeholder:opacity-55"
+            />
+          </div>
+          {!loading && selectableFiltered.length > 0 && (
+            <button
+              type="button"
+              onClick={handleToggleSelectAll}
+              className={`px-3 py-1.5 rounded-xl text-[12px] font-medium cursor-pointer transition-colors shrink-0 ${
+                isLight
+                  ? 'bg-slate-900/8 hover:bg-slate-900/14 text-slate-700'
+                  : 'bg-white/10 hover:bg-white/18 text-white/85'
+              }`}
+            >
+              {selectedPaths.size > 0 ? '清空选择' : '全选当前'}
+            </button>
+          )}
         </div>
 
-        {/* Grid */}
         <div className="h-[250px] overflow-y-auto glass-scroll pr-1">
           {loading ? (
-            <div className="h-full flex flex-col items-center justify-center gap-2 opacity-75">
-              <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
+            <div className="h-full flex flex-col items-center justify-center gap-2 opacity-80">
+              <Loader2 className={`w-6 h-6 animate-spin ${isLight ? 'text-sky-600' : 'text-sky-400'}`} />
               <span className={`text-[12.5px] ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
                 正在扫描桌面与开始菜单图标...
               </span>
             </div>
           ) : filtered.length === 0 ? (
-            <div className="h-full flex items-center justify-center text-[12.5px] opacity-60">
+            <div
+              className={`h-full flex items-center justify-center text-[12.5px] ${
+                isLight ? 'text-slate-600' : 'text-white/60'
+              }`}
+            >
               未找到匹配的快捷方式
             </div>
           ) : (
             <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
               {filtered.map((item) => {
+                const alreadyExists = existingPaths.has(item.path.toLowerCase())
                 const checked = selectedPaths.has(item.path)
                 return (
                   <button
                     key={item.path}
                     type="button"
+                    disabled={alreadyExists}
+                    title={`${item.name} (${item.source})\n${item.path}`}
                     onClick={() => togglePath(item.path)}
-                    className={`relative flex items-center gap-2 p-2 rounded-xl border text-left cursor-pointer transition-all ${
-                      checked
-                        ? 'border-sky-400 bg-sky-500/20'
-                        : isLight
-                          ? 'border-slate-900/8 bg-white/45 hover:bg-white/70'
-                          : 'border-white/10 bg-white/6 hover:bg-white/12'
+                    className={`relative flex items-center gap-2 p-2 rounded-xl border text-left transition-all ${
+                      alreadyExists
+                        ? isLight
+                          ? 'border-slate-900/6 bg-slate-900/5 opacity-55 cursor-not-allowed'
+                          : 'border-white/8 bg-white/4 opacity-50 cursor-not-allowed'
+                        : checked
+                          ? 'border-sky-400 bg-sky-500/20 cursor-pointer'
+                          : isLight
+                            ? 'border-slate-900/8 bg-white/55 hover:bg-white/80 cursor-pointer'
+                            : 'border-white/10 bg-white/6 hover:bg-white/12 cursor-pointer'
                     }`}
                   >
                     {item.iconUrl ? (
                       <img src={item.iconUrl} alt="" className="w-7 h-7 object-contain shrink-0" />
                     ) : (
-                      <AppWindow className="w-6 h-6 opacity-70 shrink-0" />
+                      <AppWindow
+                        className={`w-6 h-6 shrink-0 ${
+                          isLight ? 'text-slate-600' : 'text-white/75'
+                        }`}
+                      />
                     )}
                     <div className="min-w-0 flex-1">
                       <div
@@ -177,11 +248,11 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
                       >
                         {item.name}
                       </div>
-                      <div className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-white/45'}`}>
-                        {item.source}
+                      <div className={`text-[10px] ${isLight ? 'text-slate-500' : 'text-white/50'}`}>
+                        {alreadyExists ? '已在目标中' : item.source}
                       </div>
                     </div>
-                    {checked && (
+                    {checked && !alreadyExists && (
                       <div className="w-4 h-4 rounded-full bg-sky-500 text-white flex items-center justify-center shrink-0">
                         <Check className="w-3 h-3" strokeWidth={3} />
                       </div>
@@ -193,17 +264,26 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
           )}
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-white/12">
+        <div
+          className={`flex items-center justify-between mt-3 pt-2.5 border-t ${
+            isLight ? 'border-slate-900/10' : 'border-white/12'
+          }`}
+        >
           <span className={`text-[12px] ${isLight ? 'text-slate-600' : 'text-white/65'}`}>
-            已选择 <strong className="text-sky-400">{selectedPaths.size}</strong> 项
+            已选择{' '}
+            <strong className={isLight ? 'text-sky-600' : 'text-sky-400'}>
+              {selectedPaths.size}
+            </strong>{' '}
+            项
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className={`px-3.5 py-1.5 rounded-xl text-[12px] cursor-pointer ${
-                isLight ? 'bg-slate-900/8 text-slate-700' : 'bg-white/10 text-white/80'
+              className={`px-3.5 py-1.5 rounded-xl text-[12px] cursor-pointer transition-colors ${
+                isLight
+                  ? 'bg-slate-900/8 hover:bg-slate-900/14 text-slate-700'
+                  : 'bg-white/10 hover:bg-white/18 text-white/85'
               }`}
             >
               取消

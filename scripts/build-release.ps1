@@ -17,11 +17,27 @@ try {
 }
 
 Write-Host "==> 2/3 正在发布 Windows 原生宿主 (.NET 10)..." -ForegroundColor Cyan
-Get-Process -Name "GlassDock" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 250
+$running = @(Get-Process -Name "GlassDock" -ErrorAction SilentlyContinue)
+if ($running.Count -gt 0) {
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    try { $running | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue } catch {}
+    Start-Sleep -Milliseconds 350
+}
 
 if (Test-Path $ReleaseDir) {
-    Get-ChildItem -LiteralPath $ReleaseDir -Force | Where-Object { $_.Name -ne "data" } | Remove-Item -Recurse -Force
+    $cleaned = $false
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        try {
+            Get-ChildItem -LiteralPath $ReleaseDir -Force | Where-Object { $_.Name -ne "data" } | Remove-Item -Recurse -Force
+            $cleaned = $true
+            break
+        } catch {
+            Start-Sleep -Milliseconds 400
+        }
+    }
+    if (-not $cleaned) {
+        Write-Warning "部分旧文件仍被占用，将尝试覆盖发布..."
+    }
 }
 
 dotnet publish (Join-Path $HostDir "GlassDock.csproj") -c Release -r win-x64 --self-contained false -o $ReleaseDir

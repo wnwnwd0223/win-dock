@@ -1,12 +1,15 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { arrayMove } from '@dnd-kit/sortable'
 import {
+  ArrowDownToLine,
+  ArrowRightLeft,
+  ExternalLink,
   FilePlus2,
   FolderOpen,
   FolderPlus,
-  ExternalLink,
   Pencil,
+  RefreshCw,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -20,7 +23,8 @@ import type {
   InteractiveRect,
   ViewportMetrics,
 } from './types/dock'
-import { hostBridge } from './bridge/hostBridge'
+import { DEFAULT_SETTINGS, hostBridge } from './bridge/hostBridge'
+import { resolveColorMode } from './theme/designTokens'
 import { LiquidGlassFilterDefs, LiquidGlassSurface } from './components/LiquidGlassSurface'
 import { DockBar } from './components/DockBar'
 import { GroupDrawer } from './components/GroupDrawer'
@@ -47,6 +51,8 @@ export default function App() {
   const [backdropUrl, setBackdropUrl] = useState<string | null>(null)
   const [viewport, setViewport] = useState<ViewportMetrics | null>(null)
   const [autoStart, setAutoStart] = useState(false)
+  const [systemLight, setSystemLight] = useState(false)
+  const [hotkeyRegistered, setHotkeyRegistered] = useState(true)
 
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null)
   const [anchorCenterX, setAnchorCenterX] = useState<number>(window.innerWidth / 2)
@@ -58,9 +64,17 @@ export default function App() {
   const [renameDraft, setRenameDraft] = useState('')
   const [edgeHovered, setEdgeHovered] = useState(false)
   const [dockHovered, setDockHovered] = useState(false)
+  const [toastText, setToastText] = useState<string | null>(null)
+
+  const toastTimerRef = useRef<number | null>(null)
+  const leaveHideTimerRef = useRef<number | null>(null)
+  const saveDebounceRef = useRef<number | null>(null)
+  const pendingConfigRef = useRef<DockConfig | null>(null)
+  const lastRectSigRef = useRef<string>('')
 
   const dockRef = useRef<HTMLDivElement | null>(null)
   const drawerRef = useRef<HTMLDivElement | null>(null)
+  const addMenuRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<HTMLDivElement | null>(null)
   const settingsRef = useRef<HTMLDivElement | null>(null)
   const scanRef = useRef<HTMLDivElement | null>(null)
@@ -68,27 +82,68 @@ export default function App() {
   const renameRef = useRef<HTMLDivElement | null>(null)
   const groupButtonMap = useRef<Map<string, HTMLElement>>(new Map())
 
+  const showToast = useCallback((message: string) => {
+    setToastText(message)
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastText(null)
+    }, 1900)
+  }, [])
+
   const registerGroupEl = useCallback((groupId: string, el: HTMLElement | null) => {
     if (el) groupButtonMap.current.set(groupId, el)
     else groupButtonMap.current.delete(groupId)
   }, [])
 
-  const persistConfig = useCallback((updater: (prev: DockConfig) => DockConfig) => {
-    setConfig((prev) => {
-      if (!prev) return prev
-      const next = updater(prev)
-      hostBridge.saveConfig(next)
-      return next
+  const flushSaveConfig = useCallback((cfg: DockConfig) => {
+    pendingConfigRef.current = null
+    if (saveDebounceRef.current) {
+      window.clearTimeout(saveDebounceRef.current)
+      saveDebounceRef.current = null
+    }
+    hostBridge.saveConfig(cfg).then((res) => {
+      if (typeof res?.hotkeyRegistered === 'boolean') {
+        setHotkeyRegistered(res.hotkeyRegistered)
+      }
     })
   }, [])
 
-  // Initial load from C# host
+  const persistConfig = useCallback(
+    (updater: (prev: DockConfig) => DockConfig, debounceMs = 0) => {
+      setConfig((prev) => {
+        if (!prev) return prev
+        const next = updater(prev)
+        if (debounceMs > 0) {
+          pendingConfigRef.current = next
+          if (saveDebounceRef.current) window.clearTimeout(saveDebounceRef.current)
+          saveDebounceRef.current = window.setTimeout(() => {
+            if (pendingConfigRef.current) flushSaveConfig(pendingConfigRef.current)
+          }, debounceMs)
+        } else {
+          flushSaveConfig(next)
+        }
+        return next
+      })
+    },
+    [flushSaveConfig]
+  )
+
+  // Flush any pending debounced config save on unload
+  useEffect(() => {
+    return () => {
+      if (pendingConfigRef.current) flushSaveConfig(pendingConfigRef.current)
+    }
+  }, [flushSaveConfig])
+
+  // Initial load
   useEffect(() => {
     hostBridge.getInitState().then((init) => {
       setConfig(init.config)
       setBackdropUrl(init.wallpaperUrl)
       setViewport(init.viewport)
       setAutoStart(init.autoStart)
+      setSystemLight(Boolean(init.systemLight))
+      setHotkeyRegistered(init.hotkeyRegistered ?? true)
     })
   }, [])
 
@@ -101,10 +156,10 @@ export default function App() {
     setRenameModal(null)
   }, [])
 
-  // Append dropped or picked items to group or Dock
   const appendItemsToTarget = useCallback(
     (targetGroupId: string | null, newItems: DockAppItem[]) => {
       if (!newItems || newItems.length === 0) return
+      let addedCount = 0
       persistConfig((prev) => {
         if (targetGroupId) {
           return {
@@ -114,11 +169,11 @@ export default function App() {
               const existing = entry.children ?? []
               const existingPaths = new Set(existing.map((c) => c.path.toLowerCase()))
               const deduped = newItems.filter((n) => !existingPaths.has(n.path.toLowerCase()))
+              addedCount = deduped.length
               return { ...entry, children: [...existing, ...deduped] }
             }),
           }
         }
-        // Add directly onto Dock (before search button if present)
         const existingPaths = new Set(
           prev.items.filter((i) => i.type === 'app').map((i) => i.path.toLowerCase())
         )
@@ -131,6 +186,7 @@ export default function App() {
             path: n.path,
             iconUrl: n.iconUrl,
           }))
+        addedCount = toAdd.length
 
         const searchIdx = prev.items.findIndex((i) => i.type === 'search')
         if (searchIdx >= 0) {
@@ -140,11 +196,22 @@ export default function App() {
         }
         return { ...prev, items: [...prev.items, ...toAdd] }
       })
+      window.setTimeout(() => {
+        if (addedCount > 0) showToast(`已添加 ${addedCount} 个项目`)
+      }, 20)
     },
-    [persistConfig]
+    [persistConfig, showToast]
   )
 
-  // Listen to native events from C# host
+  const maybeRefreshLiveBackdrop = useCallback(async () => {
+    if (config?.settings.backdropMode === 'live') {
+      const res = await hostBridge.refreshBackdrop('live')
+      if (res.backdropUrl) setBackdropUrl(res.backdropUrl)
+      if (res.viewport) setViewport(res.viewport)
+    }
+  }, [config?.settings.backdropMode])
+
+  // Native host events
   useEffect(() => {
     const offDrop = hostBridge.on('filesDropped', (payload) => {
       if (payload?.items?.length) {
@@ -161,16 +228,46 @@ export default function App() {
       if (payload?.backdropUrl) setBackdropUrl(payload.backdropUrl)
       if (payload?.viewport) setViewport(payload.viewport)
     })
+    const offSysTheme = hostBridge.on('systemThemeChanged', (payload) => {
+      setSystemLight(Boolean(payload?.systemLight))
+    })
+    const offAutoStart = hostBridge.on('autoStartChanged', (payload) => {
+      setAutoStart(Boolean(payload?.enabled))
+    })
+    const offToggleSearch = hostBridge.on('toggleSearch', () => {
+      setActiveGroupId(null)
+      setSettingsOpen(false)
+      setScanTargetGroupId(undefined)
+      setContextMenu(null)
+      setSearchOpen((prev) => {
+        if (!prev) maybeRefreshLiveBackdrop()
+        return !prev
+      })
+    })
 
     return () => {
       offDrop()
       offOutside()
       offEdge()
       offBackdrop()
+      offSysTheme()
+      offAutoStart()
+      offToggleSearch()
     }
-  }, [appendItemsToTarget, closeAllOverlays])
+  }, [appendItemsToTarget, closeAllOverlays, maybeRefreshLiveBackdrop])
 
-  // Keyboard Escape closes overlays & prevent stray file drops from navigating WebView
+  // Capture-phase global pointerdown closes ContextMenu even when child buttons stopPropagation
+  useEffect(() => {
+    if (!contextMenu) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) return
+      setContextMenu(null)
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => window.removeEventListener('pointerdown', onPointerDown, true)
+  }, [contextMenu])
+
+  // Keyboard Escape + prevent accidental browser file navigation on drop
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeAllOverlays()
@@ -188,14 +285,32 @@ export default function App() {
     }
   }, [closeAllOverlays])
 
-  // Refresh live backdrop right when opening an overlay in "live" mode
-  const maybeRefreshLiveBackdrop = useCallback(async () => {
-    if (config?.settings.backdropMode === 'live') {
-      const res = await hostBridge.refreshBackdrop('live')
-      if (res.backdropUrl) setBackdropUrl(res.backdropUrl)
-      if (res.viewport) setViewport(res.viewport)
+  const updateAnchorForGroup = useCallback((groupId: string, buttonEl?: HTMLElement | null) => {
+    const el = buttonEl ?? groupButtonMap.current.get(groupId)
+    if (el) {
+      const r = el.getBoundingClientRect()
+      if (r.width > 0) setAnchorCenterX(r.left + r.width / 2)
     }
-  }, [config?.settings.backdropMode])
+  }, [])
+
+  // Keep pointer arrow aligned when window resizes or Dock items/sizes shift
+  useLayoutEffect(() => {
+    if (!activeGroupId) return
+    const sync = () => updateAnchorForGroup(activeGroupId)
+    sync()
+    const raf = requestAnimationFrame(sync)
+    window.addEventListener('resize', sync)
+    return () => {
+      cancelAnimationFrame(raf)
+      window.removeEventListener('resize', sync)
+    }
+  }, [
+    activeGroupId,
+    config?.items,
+    config?.settings.iconSize,
+    config?.settings.cornerStyle,
+    updateAnchorForGroup,
+  ])
 
   const hasOpenOverlay = Boolean(
     activeGroupId ||
@@ -210,7 +325,7 @@ export default function App() {
     config?.settings.autoHide && !edgeHovered && !dockHovered && !hasOpenOverlay
   )
 
-  // Continuously sync interactive bounding rectangles to C# for pixel-accurate click-through
+  // Signature-cached interactive rect reporting (skips redundant IPC when stationary!)
   useLayoutEffect(() => {
     const pushRects = () => {
       const rects: InteractiveRect[] = []
@@ -219,32 +334,51 @@ export default function App() {
         const r = el.getBoundingClientRect()
         if (r.width <= 0 || r.height <= 0) return
         rects.push({
-          x: r.left - padX,
-          y: r.top - padTop,
-          width: r.width + padX * 2,
-          height: r.height + padTop + padBottom,
+          x: Math.round(r.left - padX),
+          y: Math.round(r.top - padTop),
+          width: Math.round(r.width + padX * 2),
+          height: Math.round(r.height + padTop + padBottom),
         })
       }
 
       if (!isDockHidden) {
-        // Generous top headroom so magnified dock icons & floating tooltips stay interactive
-        addEl(dockRef.current, 14, 42, 16)
+        addEl(dockRef.current, 16, 48, 18)
       }
-      addEl(drawerRef.current, 6, 6, 14)
+      addEl(drawerRef.current, 6, 6, 16)
+      addEl(addMenuRef.current, 4, 4, 4)
       addEl(searchRef.current, 6, 6, 6)
       addEl(settingsRef.current, 6, 6, 6)
       addEl(scanRef.current, 6, 6, 6)
       addEl(menuRef.current, 4, 4, 4)
       addEl(renameRef.current, 4, 4, 4)
 
+      const sig = `${hasOpenOverlay ? 1 : 0}|${rects
+        .map((r) => `${r.x},${r.y},${r.width},${r.height}`)
+        .join(';')}`
+      if (sig === lastRectSigRef.current) return
+      lastRectSigRef.current = sig
       hostBridge.setInteractiveRects(rects, hasOpenOverlay)
     }
 
     pushRects()
-    const timer = window.setInterval(pushRects, 140)
+    const ro = new ResizeObserver(pushRects)
+    if (dockRef.current) ro.observe(dockRef.current)
+    if (drawerRef.current) ro.observe(drawerRef.current)
+    if (settingsRef.current) ro.observe(settingsRef.current)
+    if (searchRef.current) ro.observe(searchRef.current)
+    if (scanRef.current) ro.observe(scanRef.current)
+
+    const settle1 = window.setTimeout(pushRects, 180)
+    const settle2 = window.setTimeout(pushRects, 420)
+    // Slow fallback heartbeat only while an overlay is open (e.g., floating addMenu / contextMenu)
+    const timer = hasOpenOverlay ? window.setInterval(pushRects, 250) : null
     window.addEventListener('resize', pushRects)
+
     return () => {
-      window.clearInterval(timer)
+      ro.disconnect()
+      window.clearTimeout(settle1)
+      window.clearTimeout(settle2)
+      if (timer) window.clearInterval(timer)
       window.removeEventListener('resize', pushRects)
     }
   }, [
@@ -257,15 +391,19 @@ export default function App() {
     contextMenu,
     renameModal,
     config?.items.length,
+    config?.settings.iconSize,
+    config?.settings.bottomMargin,
   ])
 
-  const updateAnchorForGroup = useCallback((groupId: string, buttonEl?: HTMLElement | null) => {
-    const el = buttonEl ?? groupButtonMap.current.get(groupId)
-    if (el) {
-      const r = el.getBoundingClientRect()
-      setAnchorCenterX(r.left + r.width / 2)
-    }
-  }, [])
+  const handleLaunch = useCallback(
+    async (name: string, path: string) => {
+      const res = await hostBridge.launch(path)
+      if (!res.ok) {
+        showToast(`无法打开「${name}」，请检查路径是否存在`)
+      }
+    },
+    [showToast]
+  )
 
   const handleDockItemClick = async (entry: DockEntry, buttonEl: HTMLElement) => {
     setContextMenu(null)
@@ -287,7 +425,7 @@ export default function App() {
       if (!searchOpen) await maybeRefreshLiveBackdrop()
       setSearchOpen((v) => !v)
     } else if (entry.type === 'app') {
-      await hostBridge.launch(entry.path)
+      await handleLaunch(entry.name, entry.path)
     }
   }
 
@@ -320,19 +458,38 @@ export default function App() {
     window.setTimeout(() => {
       updateAnchorForGroup(id)
       setActiveGroupId(id)
-    }, 60)
+    }, 65)
+    showToast(`已新建「新分组 ${groupCount}」`)
   }
 
   const handleUpdateSettings = async (patch: Partial<DockSettings>) => {
-    persistConfig((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, ...patch },
-    }))
+    // Debounce high-frequency continuous slider edits; persist discrete toggles immediately
+    const isSliderOnly =
+      Object.keys(patch).every((k) =>
+        ['glassOpacity', 'blurStrength', 'refractionStrength', 'iconSize', 'bottomMargin'].includes(
+          k
+        )
+      )
+    persistConfig(
+      (prev) => ({
+        ...prev,
+        settings: { ...prev.settings, ...patch },
+      }),
+      isSliderOnly ? 220 : 0
+    )
     if (patch.backdropMode) {
       const res = await hostBridge.refreshBackdrop(patch.backdropMode)
       if (res.backdropUrl) setBackdropUrl(res.backdropUrl)
       if (res.viewport) setViewport(res.viewport)
     }
+  }
+
+  const openScanImportFor = async (groupId: string | null) => {
+    await maybeRefreshLiveBackdrop()
+    setActiveGroupId(null)
+    setSearchOpen(false)
+    setSettingsOpen(false)
+    setScanTargetGroupId(groupId)
   }
 
   const handleDockContextMenu = (e: React.MouseEvent) => {
@@ -364,20 +521,17 @@ export default function App() {
         {
           label: '批量扫描快捷方式',
           icon: <Sparkles className="w-4 h-4 text-violet-400" />,
-          onClick: () => {
-            setActiveGroupId(null)
-            setSearchOpen(false)
-            setSettingsOpen(false)
-            setScanTargetGroupId(null)
-          },
+          onClick: () => openScanImportFor(null),
         },
         {
-          label: '外观与设置',
+          label: '材质、动效与设置',
           icon: <SlidersHorizontal className="w-4 h-4" />,
           dividerBefore: true,
-          onClick: () => {
+          onClick: async () => {
+            await maybeRefreshLiveBackdrop()
             setActiveGroupId(null)
             setSearchOpen(false)
+            setScanTargetGroupId(undefined)
             setSettingsOpen(true)
           },
         },
@@ -391,13 +545,15 @@ export default function App() {
       return
     }
 
+    const groups = config?.items.filter((i) => i.type === 'group') ?? []
     const menuItems: ContextMenuItem[] = []
+
     if (entry.type === 'app') {
       menuItems.push(
         {
           label: '打开',
           icon: <ExternalLink className="w-4 h-4 text-sky-400" />,
-          onClick: () => hostBridge.launch(entry.path),
+          onClick: () => handleLaunch(entry.name, entry.path),
         },
         {
           label: '打开文件所在位置',
@@ -413,24 +569,70 @@ export default function App() {
           },
         },
         {
-          label: '从 Dock 移除',
-          icon: <Trash2 className="w-4 h-4" />,
-          danger: true,
-          dividerBefore: true,
-          onClick: () => {
-            persistConfig((prev) => ({
-              ...prev,
-              items: prev.items.filter((i) => i.id !== entry.id),
-            }))
+          label: '刷新高清图标',
+          icon: <RefreshCw className="w-4 h-4 text-emerald-400" />,
+          onClick: async () => {
+            const res = await hostBridge.refreshIcon(entry.path)
+            if (res.iconUrl) {
+              persistConfig((prev) => ({
+                ...prev,
+                items: prev.items.map((i) =>
+                  i.id === entry.id ? { ...i, iconUrl: res.iconUrl } : i
+                ),
+              }))
+              showToast('高清图标已刷新')
+            }
           },
         }
       )
+
+      groups.slice(0, 4).forEach((target, idx) => {
+        menuItems.push({
+          label: `移入「${target.name}」`,
+          icon: <ArrowRightLeft className="w-4 h-4 text-violet-400" />,
+          dividerBefore: idx === 0,
+          onClick: () => {
+            const moved: DockAppItem = {
+              id: entry.id,
+              name: entry.name,
+              path: entry.path,
+              iconUrl: entry.iconUrl,
+            }
+            persistConfig((prev) => ({
+              ...prev,
+              items: prev.items
+                .filter((i) => i.id !== entry.id)
+                .map((i) =>
+                  i.id === target.id
+                    ? { ...i, children: [...(i.children ?? []), moved] }
+                    : i
+                ),
+            }))
+            showToast(`已移入「${target.name}」`)
+          },
+        })
+      })
+
+      menuItems.push({
+        label: '从 Dock 移除',
+        icon: <Trash2 className="w-4 h-4" />,
+        danger: true,
+        dividerBefore: true,
+        onClick: () => {
+          persistConfig((prev) => ({
+            ...prev,
+            items: prev.items.filter((i) => i.id !== entry.id),
+          }))
+          showToast(`已移除「${entry.name}」`)
+        },
+      })
     } else if (entry.type === 'group') {
       menuItems.push(
         {
           label: '打开此分组',
           icon: <FolderOpen className="w-4 h-4 text-amber-400" />,
-          onClick: () => {
+          onClick: async () => {
+            await maybeRefreshLiveBackdrop()
             updateAnchorForGroup(entry.id)
             setActiveGroupId(entry.id)
           },
@@ -462,6 +664,7 @@ export default function App() {
               ...prev,
               items: prev.items.filter((i) => i.id !== entry.id),
             }))
+            showToast(`已删除分组「${entry.name}」`)
           },
         }
       )
@@ -475,51 +678,125 @@ export default function App() {
     groupId: string,
     app: DockAppItem
   ) => {
-    setContextMenu({
-      x: e.clientX,
-      y: e.clientY,
-      items: [
-        {
-          label: '打开',
-          icon: <ExternalLink className="w-4 h-4 text-sky-400" />,
-          onClick: () => hostBridge.launch(app.path),
+    const otherGroups =
+      config?.items.filter((i) => i.type === 'group' && i.id !== groupId) ?? []
+
+    const menuItems: ContextMenuItem[] = [
+      {
+        label: '打开',
+        icon: <ExternalLink className="w-4 h-4 text-sky-400" />,
+        onClick: () => handleLaunch(app.name, app.path),
+      },
+      {
+        label: '打开文件所在位置',
+        icon: <FolderOpen className="w-4 h-4 text-amber-400" />,
+        onClick: () => hostBridge.openLocation(app.path),
+      },
+      {
+        label: '重命名',
+        icon: <Pencil className="w-4 h-4" />,
+        onClick: () => {
+          setRenameDraft(app.name)
+          setRenameModal({
+            scope: 'group-app',
+            entryId: groupId,
+            appId: app.id,
+            currentName: app.name,
+          })
         },
-        {
-          label: '打开文件所在位置',
-          icon: <FolderOpen className="w-4 h-4 text-amber-400" />,
-          onClick: () => hostBridge.openLocation(app.path),
-        },
-        {
-          label: '重命名',
-          icon: <Pencil className="w-4 h-4" />,
-          onClick: () => {
-            setRenameDraft(app.name)
-            setRenameModal({
-              scope: 'group-app',
-              entryId: groupId,
-              appId: app.id,
-              currentName: app.name,
-            })
-          },
-        },
-        {
-          label: '从分组移除',
-          icon: <Trash2 className="w-4 h-4" />,
-          danger: true,
-          dividerBefore: true,
-          onClick: () => {
+      },
+      {
+        label: '刷新高清图标',
+        icon: <RefreshCw className="w-4 h-4 text-emerald-400" />,
+        onClick: async () => {
+          const res = await hostBridge.refreshIcon(app.path)
+          if (res.iconUrl) {
             persistConfig((prev) => ({
               ...prev,
               items: prev.items.map((item) =>
                 item.id === groupId
-                  ? { ...item, children: (item.children ?? []).filter((c) => c.id !== app.id) }
+                  ? {
+                      ...item,
+                      children: (item.children ?? []).map((c) =>
+                        c.id === app.id ? { ...c, iconUrl: res.iconUrl } : c
+                      ),
+                    }
                   : item
               ),
             }))
-          },
+            showToast('高清图标已刷新')
+          }
         },
-      ],
+      },
+      {
+        label: '移动到 Dock 主栏',
+        icon: <ArrowDownToLine className="w-4 h-4 text-sky-400" />,
+        dividerBefore: true,
+        onClick: () => {
+          persistConfig((prev) => {
+            const withoutApp = prev.items.map((item) =>
+              item.id === groupId
+                ? { ...item, children: (item.children ?? []).filter((c) => c.id !== app.id) }
+                : item
+            )
+            const promoted: DockEntry = {
+              id: app.id,
+              type: 'app',
+              name: app.name,
+              path: app.path,
+              iconUrl: app.iconUrl,
+            }
+            const searchIdx = withoutApp.findIndex((i) => i.type === 'search')
+            if (searchIdx >= 0) withoutApp.splice(searchIdx, 0, promoted)
+            else withoutApp.push(promoted)
+            return { ...prev, items: withoutApp }
+          })
+          showToast(`已将「${app.name}」移到 Dock`)
+        },
+      },
+    ]
+
+    for (const targetGrp of otherGroups.slice(0, 3)) {
+      menuItems.push({
+        label: `移动到「${targetGrp.name}」`,
+        icon: <ArrowRightLeft className="w-4 h-4 text-violet-400" />,
+        onClick: () => {
+          persistConfig((prev) => ({
+            ...prev,
+            items: prev.items.map((item) => {
+              if (item.id === groupId) {
+                return { ...item, children: (item.children ?? []).filter((c) => c.id !== app.id) }
+              }
+              if (item.id === targetGrp.id) {
+                return { ...item, children: [...(item.children ?? []), app] }
+              }
+              return item
+            }),
+          }))
+          showToast(`已移动到「${targetGrp.name}」`)
+        },
+      })
+    }
+
+    menuItems.push({
+      label: '从分组移除',
+      icon: <Trash2 className="w-4 h-4" />,
+      danger: true,
+      dividerBefore: true,
+      onClick: () => {
+        persistConfig((prev) => ({
+          ...prev,
+          items: prev.items.map((item) =>
+            item.id === groupId
+              ? { ...item, children: (item.children ?? []).filter((c) => c.id !== app.id) }
+              : item
+          ),
+        }))
+        showToast(`已移除「${app.name}」`)
+      },
     })
+
+    setContextMenu({ x: e.clientX, y: e.clientY, items: menuItems })
   }
 
   const commitRenameModal = () => {
@@ -545,164 +822,265 @@ export default function App() {
     setRenameModal(null)
   }
 
+  const existingPathsForScan = useMemo(() => {
+    const set = new Set<string>()
+    if (!config || scanTargetGroupId === undefined) return set
+    if (scanTargetGroupId === null) {
+      config.items
+        .filter((i) => i.type === 'app')
+        .forEach((i) => set.add(i.path.toLowerCase()))
+    } else {
+      const grp = config.items.find((i) => i.id === scanTargetGroupId)
+      ;(grp?.children ?? []).forEach((c) => set.add(c.path.toLowerCase()))
+    }
+    return set
+  }, [config, scanTargetGroupId])
+
   if (!config) return null
 
-  const activeGroup = config.items.find((i) => i.id === activeGroupId && i.type === 'group') ?? null
+  const { settings } = config
+  const resolvedMode = resolveColorMode(settings.colorMode, systemLight)
+  const isLight = resolvedMode === 'light'
+  const activeGroup =
+    config.items.find((i) => i.id === activeGroupId && i.type === 'group') ?? null
   const scanTargetGroup =
     typeof scanTargetGroupId === 'string'
       ? config.items.find((i) => i.id === scanTargetGroupId)
       : null
-  const isLight = config.settings.theme === 'liquid-light'
+
+  // Single mutually-exclusive overlay slot for clean AnimatePresence mode="wait" exit choreography
+  const activeOverlayKind =
+    scanTargetGroupId !== undefined
+      ? 'scan'
+      : activeGroup
+        ? 'group'
+        : searchOpen
+          ? 'search'
+          : settingsOpen
+            ? 'settings'
+            : null
+
+  const renameBottomPx = settings.bottomMargin + settings.iconSize + 52
 
   return (
     <div
       className="relative w-full h-full flex flex-col items-center justify-end bg-transparent"
-      style={{ paddingBottom: `${config.settings.bottomMargin}px` }}
-      onClick={() => {
-        if (contextMenu) setContextMenu(null)
-      }}
+      style={{ paddingBottom: `${settings.bottomMargin}px` }}
     >
-      <LiquidGlassFilterDefs />
+      <LiquidGlassFilterDefs refractionStrength={settings.refractionStrength} />
 
-      {/* Floating Overlays positioned directly above Dock */}
+      {/* Lightweight Liquid Glass Toast Pill */}
+      <AnimatePresence>
+        {toastText && (
+          <motion.div
+            initial={{ opacity: 0, y: 12, scale: 0.92 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.94 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 30 }}
+            className={`pointer-events-none fixed top-6 z-50 px-4 py-1.5 rounded-full text-[12px] font-medium shadow-xl backdrop-blur-2xl border ${
+              isLight
+                ? 'bg-white/90 border-white/90 text-slate-800'
+                : 'bg-slate-900/88 border-white/20 text-white/95'
+            }`}
+          >
+            {toastText}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Floating Overlays directly above Dock — direct motion children so exit choreography works cleanly */}
       <div className="mb-3 flex flex-col items-center justify-end w-full pointer-events-none">
         <AnimatePresence mode="wait">
-          {activeGroup && (
-            <div key="group-drawer-wrap" className="pointer-events-auto">
-              <GroupDrawer
-                group={activeGroup}
-                anchorCenterX={anchorCenterX}
-                theme={config.settings.theme}
-                backdropUrl={backdropUrl}
-                backdropMode={config.settings.backdropMode}
-                viewport={viewport}
-                glassOpacity={config.settings.glassOpacity}
-                drawerRef={drawerRef}
-                onClose={() => setActiveGroupId(null)}
-                onLaunchApp={(app) => hostBridge.launch(app.path)}
-                onRenameGroup={(groupId, newName) => {
-                  persistConfig((prev) => ({
-                    ...prev,
-                    items: prev.items.map((i) => (i.id === groupId ? { ...i, name: newName } : i)),
-                  }))
-                }}
-                onChangeGroupColor={(groupId, color) => {
-                  persistConfig((prev) => ({
-                    ...prev,
-                    items: prev.items.map((i) => (i.id === groupId ? { ...i, groupColor: color } : i)),
-                  }))
-                }}
-                onDeleteGroup={(groupId) => {
-                  setActiveGroupId(null)
-                  persistConfig((prev) => ({
-                    ...prev,
-                    items: prev.items.filter((i) => i.id !== groupId),
-                  }))
-                }}
-                onReorderApps={(groupId, activeId, overId) => {
-                  persistConfig((prev) => ({
-                    ...prev,
-                    items: prev.items.map((item) => {
-                      if (item.id !== groupId || !item.children) return item
-                      const oldIdx = item.children.findIndex((c) => c.id === activeId)
-                      const newIdx = item.children.findIndex((c) => c.id === overId)
-                      if (oldIdx < 0 || newIdx < 0) return item
-                      return { ...item, children: arrayMove(item.children, oldIdx, newIdx) }
-                    }),
-                  }))
-                }}
-                onAppContextMenu={handleGroupAppContextMenu}
-                onPickFiles={async (groupId) => {
-                  const res = await hostBridge.pickFiles()
-                  appendItemsToTarget(groupId, res.items)
-                }}
-                onPickFolder={async (groupId) => {
-                  const res = await hostBridge.pickFolder()
-                  appendItemsToTarget(groupId, res.items)
-                }}
-                onOpenScanImport={(groupId) => {
-                  setActiveGroupId(null)
-                  setScanTargetGroupId(groupId)
-                }}
-                onDropFiles={(files, groupId) => hostBridge.dropFiles(files, groupId)}
-              />
-            </div>
+          {activeOverlayKind === 'group' && activeGroup && (
+            <GroupDrawer
+              key="overlay-group-drawer"
+              group={activeGroup}
+              anchorCenterX={anchorCenterX}
+              material={settings.material}
+              resolvedMode={resolvedMode}
+              backdropUrl={backdropUrl}
+              backdropMode={settings.backdropMode}
+              viewport={viewport}
+              glassOpacity={settings.glassOpacity}
+              blurStrength={settings.blurStrength}
+              refractionStrength={settings.refractionStrength}
+              cornerStyle={settings.cornerStyle}
+              drawerAnimation={settings.drawerAnimation}
+              motionFeel={settings.motionFeel}
+              drawerRef={drawerRef}
+              addMenuRef={addMenuRef}
+              onClose={() => setActiveGroupId(null)}
+              onLaunchApp={(app) => handleLaunch(app.name, app.path)}
+              onRenameGroup={(groupId, newName) => {
+                persistConfig((prev) => ({
+                  ...prev,
+                  items: prev.items.map((i) => (i.id === groupId ? { ...i, name: newName } : i)),
+                }))
+              }}
+              onChangeGroupColor={(groupId, color) => {
+                persistConfig((prev) => ({
+                  ...prev,
+                  items: prev.items.map((i) =>
+                    i.id === groupId ? { ...i, groupColor: color } : i
+                  ),
+                }))
+              }}
+              onDeleteGroup={(groupId) => {
+                setActiveGroupId(null)
+                persistConfig((prev) => ({
+                  ...prev,
+                  items: prev.items.filter((i) => i.id !== groupId),
+                }))
+                showToast('分组已删除')
+              }}
+              onReorderApps={(groupId, activeId, overId) => {
+                persistConfig((prev) => ({
+                  ...prev,
+                  items: prev.items.map((item) => {
+                    if (item.id !== groupId || !item.children) return item
+                    const oldIdx = item.children.findIndex((c) => c.id === activeId)
+                    const newIdx = item.children.findIndex((c) => c.id === overId)
+                    if (oldIdx < 0 || newIdx < 0) return item
+                    return { ...item, children: arrayMove(item.children, oldIdx, newIdx) }
+                  }),
+                }))
+              }}
+              onAppContextMenu={handleGroupAppContextMenu}
+              onPickFiles={async (groupId) => {
+                const res = await hostBridge.pickFiles()
+                appendItemsToTarget(groupId, res.items)
+              }}
+              onPickFolder={async (groupId) => {
+                const res = await hostBridge.pickFolder()
+                appendItemsToTarget(groupId, res.items)
+              }}
+              onOpenScanImport={(groupId) => openScanImportFor(groupId)}
+              onDropFiles={(files, groupId) => hostBridge.dropFiles(files, groupId)}
+            />
           )}
 
-          {searchOpen && !activeGroup && (
-            <div key="search-wrap" className="pointer-events-auto">
-              <SearchOverlay
-                items={config.items}
-                theme={config.settings.theme}
-                backdropUrl={backdropUrl}
-                backdropMode={config.settings.backdropMode}
-                viewport={viewport}
-                glassOpacity={config.settings.glassOpacity}
-                overlayRef={searchRef}
-                onLaunch={(app) => hostBridge.launch(app.path)}
-                onClose={() => setSearchOpen(false)}
-              />
-            </div>
+          {activeOverlayKind === 'search' && (
+            <SearchOverlay
+              key="overlay-search"
+              items={config.items}
+              material={settings.material}
+              resolvedMode={resolvedMode}
+              backdropUrl={backdropUrl}
+              backdropMode={settings.backdropMode}
+              viewport={viewport}
+              glassOpacity={settings.glassOpacity}
+              blurStrength={settings.blurStrength}
+              refractionStrength={settings.refractionStrength}
+              cornerStyle={settings.cornerStyle}
+              motionFeel={settings.motionFeel}
+              overlayRef={searchRef}
+              onLaunch={(app) => handleLaunch(app.name, app.path)}
+              onClose={() => setSearchOpen(false)}
+            />
           )}
 
-          {settingsOpen && !activeGroup && !searchOpen && (
-            <div key="settings-wrap" className="pointer-events-auto">
-              <SettingsOverlay
-                settings={config.settings}
-                autoStart={autoStart}
-                backdropUrl={backdropUrl}
-                viewport={viewport}
-                overlayRef={settingsRef}
-                onUpdateSettings={handleUpdateSettings}
-                onToggleAutoStart={async (enabled) => {
-                  const res = await hostBridge.setAutoStart(enabled)
-                  setAutoStart(res.enabled)
-                }}
-                onRefreshBackdrop={async () => {
-                  const res = await hostBridge.refreshBackdrop(config.settings.backdropMode)
-                  if (res.backdropUrl) setBackdropUrl(res.backdropUrl)
-                  if (res.viewport) setViewport(res.viewport)
-                }}
-                onOpenDataFolder={() => hostBridge.openDataFolder()}
-                onExitApp={() => hostBridge.exitApp()}
-                onClose={() => setSettingsOpen(false)}
-              />
-            </div>
+          {activeOverlayKind === 'settings' && (
+            <SettingsOverlay
+              key="overlay-settings"
+              settings={settings}
+              resolvedMode={resolvedMode}
+              autoStart={autoStart}
+              hotkeyRegistered={hotkeyRegistered}
+              backdropUrl={backdropUrl}
+              viewport={viewport}
+              overlayRef={settingsRef}
+              onUpdateSettings={handleUpdateSettings}
+              onPreviewDrawerAnimation={() => {
+                const firstGroup = config.items.find((i) => i.type === 'group')
+                if (!firstGroup) {
+                  showToast('先新建一个分组即可试看展开动效')
+                  return
+                }
+                setSettingsOpen(false)
+                updateAnchorForGroup(firstGroup.id)
+                setActiveGroupId(firstGroup.id)
+              }}
+              onResetAppearance={() => {
+                handleUpdateSettings({
+                  colorMode: DEFAULT_SETTINGS.colorMode,
+                  material: DEFAULT_SETTINGS.material,
+                  cornerStyle: DEFAULT_SETTINGS.cornerStyle,
+                  hoverEffect: DEFAULT_SETTINGS.hoverEffect,
+                  drawerAnimation: DEFAULT_SETTINGS.drawerAnimation,
+                  motionFeel: DEFAULT_SETTINGS.motionFeel,
+                  glassOpacity: DEFAULT_SETTINGS.glassOpacity,
+                  blurStrength: DEFAULT_SETTINGS.blurStrength,
+                  refractionStrength: DEFAULT_SETTINGS.refractionStrength,
+                  showReflection: DEFAULT_SETTINGS.showReflection,
+                  showTooltips: DEFAULT_SETTINGS.showTooltips,
+                })
+                showToast('已恢复默认液态玻璃外观与动效')
+              }}
+              onToggleAutoStart={async (enabled) => {
+                const res = await hostBridge.setAutoStart(enabled)
+                setAutoStart(res.enabled)
+                showToast(res.enabled ? '已开启开机自启' : '已关闭开机自启')
+              }}
+              onRefreshBackdrop={async () => {
+                const res = await hostBridge.refreshBackdrop(settings.backdropMode)
+                if (res.backdropUrl) setBackdropUrl(res.backdropUrl)
+                if (res.viewport) setViewport(res.viewport)
+                showToast('背景已刷新')
+              }}
+              onOpenDataFolder={() => hostBridge.openDataFolder()}
+              onExitApp={() => hostBridge.exitApp()}
+              onClose={() => setSettingsOpen(false)}
+            />
           )}
 
-          {scanTargetGroupId !== undefined && (
-            <div key="scan-wrap" className="pointer-events-auto">
-              <ScanImportOverlay
-                targetGroupId={scanTargetGroupId}
-                targetGroupName={scanTargetGroup?.name ?? 'Dock 主栏'}
-                theme={config.settings.theme}
-                backdropUrl={backdropUrl}
-                backdropMode={config.settings.backdropMode}
-                viewport={viewport}
-                glassOpacity={config.settings.glassOpacity}
-                overlayRef={scanRef}
-                onImport={(targetId, items) => {
-                  appendItemsToTarget(targetId, items)
-                  if (targetId) {
-                    window.setTimeout(() => {
-                      updateAnchorForGroup(targetId)
-                      setActiveGroupId(targetId)
-                    }, 80)
-                  }
-                }}
-                onClose={() => setScanTargetGroupId(undefined)}
-              />
-            </div>
+          {activeOverlayKind === 'scan' && (
+            <ScanImportOverlay
+              key="overlay-scan"
+              targetGroupId={scanTargetGroupId ?? null}
+              targetGroupName={scanTargetGroup?.name ?? 'Dock 主栏'}
+              existingPaths={existingPathsForScan}
+              material={settings.material}
+              resolvedMode={resolvedMode}
+              backdropUrl={backdropUrl}
+              backdropMode={settings.backdropMode}
+              viewport={viewport}
+              glassOpacity={settings.glassOpacity}
+              blurStrength={settings.blurStrength}
+              refractionStrength={settings.refractionStrength}
+              cornerStyle={settings.cornerStyle}
+              motionFeel={settings.motionFeel}
+              overlayRef={scanRef}
+              onImport={(targetId, items) => {
+                appendItemsToTarget(targetId, items)
+                if (targetId) {
+                  window.setTimeout(() => {
+                    updateAnchorForGroup(targetId)
+                    setActiveGroupId(targetId)
+                  }, 80)
+                }
+              }}
+              onClose={() => setScanTargetGroupId(undefined)}
+            />
           )}
         </AnimatePresence>
       </div>
 
-      {/* Bottom Floating Liquid Glass Dock */}
+      {/* Bottom Floating Glass Dock (with gentle 240ms leave debounce for AutoHide) */}
       <motion.div
-        onMouseEnter={() => setDockHovered(true)}
-        onMouseLeave={() => setDockHovered(false)}
+        onMouseEnter={() => {
+          if (leaveHideTimerRef.current) {
+            window.clearTimeout(leaveHideTimerRef.current)
+            leaveHideTimerRef.current = null
+          }
+          setDockHovered(true)
+        }}
+        onMouseLeave={() => {
+          leaveHideTimerRef.current = window.setTimeout(() => {
+            setDockHovered(false)
+          }, 240)
+        }}
         animate={{
-          y: isDockHidden ? 110 : 0,
+          y: isDockHidden ? 115 : 0,
           opacity: isDockHidden ? 0 : 1,
         }}
         transition={{ type: 'spring', stiffness: 360, damping: 30 }}
@@ -713,13 +1091,21 @@ export default function App() {
           activeGroupId={activeGroupId}
           searchOpen={searchOpen}
           settingsOpen={settingsOpen}
-          theme={config.settings.theme}
+          hasOpenOverlay={hasOpenOverlay}
+          material={settings.material}
+          resolvedMode={resolvedMode}
           backdropUrl={backdropUrl}
-          backdropMode={config.settings.backdropMode}
+          backdropMode={settings.backdropMode}
           viewport={viewport}
-          glassOpacity={config.settings.glassOpacity}
-          baseIconSize={config.settings.iconSize}
-          magnification={config.settings.magnification}
+          glassOpacity={settings.glassOpacity}
+          blurStrength={settings.blurStrength}
+          refractionStrength={settings.refractionStrength}
+          cornerStyle={settings.cornerStyle}
+          baseIconSize={settings.iconSize}
+          hoverEffect={settings.hoverEffect}
+          motionFeel={settings.motionFeel}
+          showReflection={settings.showReflection}
+          showTooltips={settings.showTooltips}
           dockRef={dockRef}
           onItemClick={handleDockItemClick}
           onItemContextMenu={handleItemContextMenu}
@@ -745,13 +1131,13 @@ export default function App() {
         />
       </motion.div>
 
-      {/* Right-click Liquid Glass Context Menu */}
+      {/* Right-click Glass Context Menu */}
       <AnimatePresence>
         {contextMenu && (
           <ContextMenu
             x={contextMenu.x}
             y={contextMenu.y}
-            theme={config.settings.theme}
+            resolvedMode={resolvedMode}
             items={contextMenu.items}
             menuRef={menuRef}
             onClose={() => setContextMenu(null)}
@@ -759,26 +1145,34 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Inline Rename Dialog */}
+      {/* Inline Rename Dialog positioned dynamically above Dock */}
       <AnimatePresence>
         {renameModal && (
           <motion.div
             initial={{ opacity: 0, scale: 0.92, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.94 }}
-            className="fixed bottom-28 z-50 w-72"
+            style={{ bottom: renameBottomPx }}
+            className="fixed z-50 w-72"
           >
             <LiquidGlassSurface
               surfaceRef={renameRef}
-              theme={config.settings.theme}
+              material={settings.material}
+              resolvedMode={resolvedMode}
               backdropUrl={backdropUrl}
-              backdropMode={config.settings.backdropMode}
+              backdropMode={settings.backdropMode}
               viewport={viewport}
-              opacity={0.82}
+              opacity={0.86}
+              blurStrength={settings.blurStrength}
+              refractionStrength={settings.refractionStrength}
               roundedClass="rounded-2xl"
               contentClassName="p-3.5"
             >
-              <div className={`text-[12.5px] font-medium mb-2 ${isLight ? 'text-slate-800' : 'text-white/90'}`}>
+              <div
+                className={`text-[12.5px] font-medium mb-2 ${
+                  isLight ? 'text-slate-800' : 'text-white/90'
+                }`}
+              >
                 重命名
               </div>
               <input
@@ -791,7 +1185,7 @@ export default function App() {
                 }}
                 className={`w-full px-3 py-1.5 rounded-xl text-[13px] outline-none border mb-2.5 ${
                   isLight
-                    ? 'bg-white/80 border-slate-900/15 text-slate-900'
+                    ? 'bg-white/85 border-slate-900/15 text-slate-900'
                     : 'bg-white/10 border-white/20 text-white'
                 }`}
               />

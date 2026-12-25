@@ -1,12 +1,14 @@
 ﻿using System;
 using System.Threading;
 using System.Windows;
+using GlassDock.Native;
 
 namespace GlassDock;
 
 public partial class App : System.Windows.Application
 {
     private Mutex? _singleInstanceMutex;
+    private bool _ownsMutex;
     private MainWindow? _mainWindow;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -14,8 +16,11 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
 
         _singleInstanceMutex = new Mutex(true, "GlassDock_SingleInstance_Mutex_V1", out bool createdNew);
+        _ownsMutex = createdNew;
         if (!createdNew)
         {
+            // Ask existing instance to surface cleanly
+            Win32Interop.PostMessage(Win32Interop.HWND_BROADCAST, Win32Interop.WM_SHOW_EXISTING, IntPtr.Zero, IntPtr.Zero);
             Shutdown();
             return;
         }
@@ -29,8 +34,13 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _singleInstanceMutex?.ReleaseMutex();
+        if (_ownsMutex && _singleInstanceMutex != null)
+        {
+            try { _singleInstanceMutex.ReleaseMutex(); } catch { }
+            _ownsMutex = false;
+        }
         _singleInstanceMutex?.Dispose();
+        _singleInstanceMutex = null;
         base.OnExit(e);
     }
 }

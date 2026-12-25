@@ -51,10 +51,22 @@ public class DockEntry
 public class DockSettings
 {
     /// <summary>
-    /// "liquid-dark" | "liquid-light" | "acrylic-dark"
+    /// Legacy v1 field kept for smooth migration
     /// </summary>
     [JsonPropertyName("theme")]
-    public string Theme { get; set; } = "liquid-dark";
+    public string? LegacyTheme { get; set; }
+
+    /// <summary>
+    /// "dark" | "light" | "system"
+    /// </summary>
+    [JsonPropertyName("colorMode")]
+    public string ColorMode { get; set; } = "dark";
+
+    /// <summary>
+    /// "liquid-glass" | "crystal-clear" | "frosted-acrylic" | "mica-silk" | "aurora-prism" | "obsidian-ceramic"
+    /// </summary>
+    [JsonPropertyName("material")]
+    public string Material { get; set; } = "liquid-glass";
 
     /// <summary>
     /// "wallpaper" | "live"
@@ -62,11 +74,41 @@ public class DockSettings
     [JsonPropertyName("backdropMode")]
     public string BackdropMode { get; set; } = "wallpaper";
 
+    /// <summary>
+    /// "macos-wave" | "jelly-bounce" | "float-glow" | "tilt-3d" | "minimal-scale"
+    /// </summary>
+    [JsonPropertyName("hoverEffect")]
+    public string HoverEffect { get; set; } = "macos-wave";
+
+    /// <summary>
+    /// "liquid-pop" | "smooth-slide" | "blur-bloom" | "snappy-fade"
+    /// </summary>
+    [JsonPropertyName("drawerAnimation")]
+    public string DrawerAnimation { get; set; } = "liquid-pop";
+
+    /// <summary>
+    /// "silky" | "bouncy" | "crisp"
+    /// </summary>
+    [JsonPropertyName("motionFeel")]
+    public string MotionFeel { get; set; } = "silky";
+
+    /// <summary>
+    /// "pill" | "rounded" | "sharp"
+    /// </summary>
+    [JsonPropertyName("cornerStyle")]
+    public string CornerStyle { get; set; } = "rounded";
+
     [JsonPropertyName("autoHide")]
     public bool AutoHide { get; set; } = false;
 
-    [JsonPropertyName("magnification")]
-    public bool Magnification { get; set; } = true;
+    [JsonPropertyName("showReflection")]
+    public bool ShowReflection { get; set; } = true;
+
+    [JsonPropertyName("showTooltips")]
+    public bool ShowTooltips { get; set; } = true;
+
+    [JsonPropertyName("globalHotkeyEnabled")]
+    public bool GlobalHotkeyEnabled { get; set; } = true;
 
     [JsonPropertyName("iconSize")]
     public int IconSize { get; set; } = 48;
@@ -75,13 +117,19 @@ public class DockSettings
     public int BottomMargin { get; set; } = 12;
 
     [JsonPropertyName("glassOpacity")]
-    public double GlassOpacity { get; set; } = 0.72;
+    public double GlassOpacity { get; set; } = 0.68;
+
+    [JsonPropertyName("blurStrength")]
+    public int BlurStrength { get; set; } = 20;
+
+    [JsonPropertyName("refractionStrength")]
+    public int RefractionStrength { get; set; } = 14;
 }
 
 public class DockConfig
 {
     [JsonPropertyName("version")]
-    public int Version { get; set; } = 1;
+    public int Version { get; set; } = 2;
 
     [JsonPropertyName("settings")]
     public DockSettings Settings { get; set; } = new();
@@ -122,43 +170,118 @@ public class InteractiveRect
 
 public static class ConfigStore
 {
+    private static readonly object IoLock = new();
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
     public static DockConfig LoadOrCreate(string configPath, string iconsDir)
     {
-        try
+        lock (IoLock)
         {
+            if (TryReadConfig(configPath, out var primary))
+                return primary!;
+
+            string bakPath = configPath + ".bak";
             if (File.Exists(configPath))
             {
-                string json = File.ReadAllText(configPath);
-                var cfg = JsonSerializer.Deserialize<DockConfig>(json, JsonOptions);
-                if (cfg != null && cfg.Items != null)
+                try
                 {
-                    cfg.Settings ??= new DockSettings();
-                    return cfg;
+                    string corruptPath = $"{configPath}.corrupt.{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
+                    File.Move(configPath, corruptPath, overwrite: true);
                 }
+                catch { }
+            }
+
+            if (TryReadConfig(bakPath, out var recovered))
+            {
+                SaveInternal(configPath, recovered!);
+                return recovered!;
+            }
+
+            var initial = CreateCleanDefault(iconsDir);
+            SaveInternal(configPath, initial);
+            return initial;
+        }
+    }
+
+    private static bool TryReadConfig(string path, out DockConfig? config)
+    {
+        config = null;
+        try
+        {
+            if (!File.Exists(path)) return false;
+            string json = File.ReadAllText(path);
+            var cfg = JsonSerializer.Deserialize<DockConfig>(json, JsonOptions);
+            if (cfg != null && cfg.Items != null)
+            {
+                cfg.Settings ??= new DockSettings();
+                MigrateIfNeeded(cfg);
+                config = cfg;
+                return true;
             }
         }
         catch { }
+        return false;
+    }
 
-        var initial = CreateCleanDefault(iconsDir);
-        Save(configPath, initial);
-        return initial;
+    private static void MigrateIfNeeded(DockConfig cfg)
+    {
+        if (cfg.Version < 2)
+        {
+            if (!string.IsNullOrWhiteSpace(cfg.Settings.LegacyTheme))
+            {
+                switch (cfg.Settings.LegacyTheme)
+                {
+                    case "liquid-light":
+                        cfg.Settings.ColorMode = "light";
+                        cfg.Settings.Material = "liquid-glass";
+                        break;
+                    case "acrylic-dark":
+                        cfg.Settings.ColorMode = "dark";
+                        cfg.Settings.Material = "frosted-acrylic";
+                        break;
+                    default:
+                        cfg.Settings.ColorMode = "dark";
+                        cfg.Settings.Material = "liquid-glass";
+                        break;
+                }
+            }
+            cfg.Settings.LegacyTheme = null;
+            cfg.Version = 2;
+        }
     }
 
     public static void Save(string configPath, DockConfig config)
     {
+        lock (IoLock)
+        {
+            SaveInternal(configPath, config);
+        }
+    }
+
+    private static void SaveInternal(string configPath, DockConfig config)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        config.Settings.LegacyTheme = null;
+        string json = JsonSerializer.Serialize(config, JsonOptions);
+
+        string tempPath = configPath + ".tmp";
+        string bakPath = configPath + ".bak";
+        File.WriteAllText(tempPath, json);
+
         if (File.Exists(configPath))
         {
-            try { File.Copy(configPath, configPath + ".bak", true); } catch { }
+            File.Replace(tempPath, configPath, bakPath, ignoreMetadataErrors: true);
         }
-        string json = JsonSerializer.Serialize(config, JsonOptions);
-        File.WriteAllText(configPath, json);
+        else
+        {
+            File.Move(tempPath, configPath, overwrite: true);
+        }
     }
 
     private static DockConfig CreateCleanDefault(string iconsDir)
@@ -170,7 +293,7 @@ public static class ConfigStore
 
         return new DockConfig
         {
-            Version = 1,
+            Version = 2,
             Settings = new DockSettings(),
             Items = new List<DockEntry>
             {

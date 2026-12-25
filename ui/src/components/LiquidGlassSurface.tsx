@@ -1,45 +1,53 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { BackdropMode, GlassTheme, ViewportMetrics } from '../types/dock'
+import type {
+  BackdropMode,
+  GlassMaterial,
+  ResolvedColorMode,
+  ViewportMetrics,
+} from '../types/dock'
+import { getMaterialMeta } from '../theme/designTokens'
 
 interface LiquidGlassSurfaceProps {
-  theme: GlassTheme
+  material: GlassMaterial
+  resolvedMode: ResolvedColorMode
   backdropUrl: string | null
   backdropMode: BackdropMode
   viewport: ViewportMetrics | null
   opacity?: number
+  blurStrength?: number
+  refractionStrength?: number
   className?: string
   contentClassName?: string
   roundedClass?: string
   children: React.ReactNode
-  /** Optional external ref to inspect bounding box */
   surfaceRef?: React.RefObject<HTMLDivElement | null>
-  /** Set true if content overflows (like dock icons scaling upward) */
   allowOverflow?: boolean
 }
 
 /**
- * Global SVG filters for Apple-style Liquid Glass optical refraction & micro-noise.
- * Mount once at app root.
+ * Global SVG optical refraction filter for Liquid Glass / Crystal / Aurora modes.
  */
-export const LiquidGlassFilterDefs: React.FC = () => (
+export const LiquidGlassFilterDefs: React.FC<{ refractionStrength: number }> = ({
+  refractionStrength,
+}) => (
   <svg
     aria-hidden="true"
     style={{ position: 'fixed', width: 0, height: 0, pointerEvents: 'none' }}
   >
     <defs>
-      <filter id="liquid-glass-refract" x="-8%" y="-8%" width="116%" height="116%">
+      <filter id="liquid-glass-refract" x="-12%" y="-12%" width="124%" height="124%">
         <feTurbulence
           type="fractalNoise"
-          baseFrequency="0.012 0.022"
+          baseFrequency="0.011 0.021"
           numOctaves="2"
           seed="7"
           result="noise"
         />
-        <feGaussianBlur in="noise" stdDeviation="2.5" result="smoothNoise" />
+        <feGaussianBlur in="noise" stdDeviation="2.2" result="smoothNoise" />
         <feDisplacementMap
           in="SourceGraphic"
           in2="smoothNoise"
-          scale="14"
+          scale={Math.max(0, Math.min(32, refractionStrength))}
           xChannelSelector="R"
           yChannelSelector="G"
         />
@@ -48,199 +56,299 @@ export const LiquidGlassFilterDefs: React.FC = () => (
   </svg>
 )
 
+function getRimClass(material: GlassMaterial, isLight: boolean): string {
+  switch (material) {
+    case 'crystal-clear':
+      return isLight ? 'rim-crystal-light' : 'rim-crystal-dark'
+    case 'frosted-acrylic':
+      return isLight ? 'rim-acrylic-light' : 'rim-acrylic-dark'
+    case 'mica-silk':
+      return isLight ? 'rim-mica-light' : 'rim-mica-dark'
+    case 'aurora-prism':
+      return isLight ? 'rim-aurora-light' : 'rim-aurora-dark'
+    case 'obsidian-ceramic':
+      return isLight ? 'rim-ceramic-light' : 'rim-ceramic-dark'
+    default:
+      return isLight ? 'rim-liquid-light' : 'rim-liquid-dark'
+  }
+}
+
+function getTintGradient(
+  material: GlassMaterial,
+  isLight: boolean,
+  opacity: number
+): string {
+  const a = Math.max(0.16, Math.min(0.92, opacity))
+
+  switch (material) {
+    case 'crystal-clear':
+      return isLight
+        ? `linear-gradient(150deg, rgba(255,255,255,${a * 0.56}) 0%, rgba(240,249,255,${a * 0.36}) 50%, rgba(255,255,255,${a * 0.5}) 100%)`
+        : `linear-gradient(150deg, rgba(255,255,255,${a * 0.14}) 0%, rgba(15,23,42,${a * 0.46}) 55%, rgba(255,255,255,${a * 0.1}) 100%)`
+
+    case 'frosted-acrylic':
+      return isLight
+        ? `linear-gradient(180deg, rgba(248,250,252,${Math.min(0.9, a * 0.96)}) 0%, rgba(235,240,248,${Math.min(0.92, a * 1.0)}) 100%)`
+        : `linear-gradient(180deg, rgba(30,33,40,${Math.min(0.92, a * 1.02)}) 0%, rgba(19,21,26,${Math.min(0.95, a * 1.08)}) 100%)`
+
+    case 'mica-silk':
+      return isLight
+        ? `linear-gradient(165deg, rgba(246,249,255,${Math.min(0.92, a * 0.98)}) 0%, rgba(236,241,252,${Math.min(0.9, a * 0.92)}) 100%)`
+        : `linear-gradient(165deg, rgba(28,33,46,${Math.min(0.92, a * 0.98)}) 0%, rgba(20,23,33,${Math.min(0.94, a * 1.04)}) 100%)`
+
+    case 'aurora-prism':
+      return isLight
+        ? `linear-gradient(140deg, rgba(255,255,255,${a * 0.78}) 0%, rgba(224,242,254,${a * 0.62}) 48%, rgba(243,232,255,${a * 0.68}) 100%)`
+        : `linear-gradient(140deg, rgba(26,34,58,${a * 0.78}) 0%, rgba(24,18,46,${a * 0.82}) 52%, rgba(36,20,44,${a * 0.76}) 100%)`
+
+    case 'obsidian-ceramic':
+      return isLight
+        ? `linear-gradient(170deg, rgba(255,255,255,${Math.min(0.97, a + 0.22)}) 0%, rgba(241,245,249,${Math.min(0.96, a + 0.18)}) 100%)`
+        : `linear-gradient(170deg, rgba(28,30,36,${Math.min(0.96, a + 0.22)}) 0%, rgba(12,13,17,${Math.min(0.98, a + 0.25)}) 100%)`
+
+    default: // liquid-glass
+      return isLight
+        ? `linear-gradient(155deg, rgba(255,255,255,${Math.min(0.8, a * 0.9)}) 0%, rgba(232,243,255,${Math.min(0.62, a * 0.68)}) 52%, rgba(255,255,255,${Math.min(0.7, a * 0.76)}) 100%)`
+        : `linear-gradient(155deg, rgba(34,42,60,${a * 0.76}) 0%, rgba(16,20,32,${a * 0.84}) 55%, rgba(28,36,52,${a * 0.74}) 100%)`
+  }
+}
+
 export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
-  theme,
+  material,
+  resolvedMode,
   backdropUrl,
   backdropMode,
   viewport,
-  opacity = 0.72,
+  opacity = 0.68,
+  blurStrength = 20,
+  refractionStrength = 14,
   className = '',
   contentClassName = '',
-  roundedClass = 'rounded-[26px]',
+  roundedClass = 'rounded-[24px]',
   children,
   surfaceRef,
   allowOverflow = false,
 }) => {
   const internalRef = useRef<HTMLDivElement | null>(null)
   const containerRef = surfaceRef ?? internalRef
+  const glowRef = useRef<HTMLDivElement | null>(null)
+  const cachedBoxRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null)
   const [rect, setRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
-  const [mousePos, setMousePos] = useState<{ x: number; y: number; active: boolean }>({
-    x: 0,
-    y: 0,
-    active: false,
-  })
+
+  const measureRect = () => {
+    const el = containerRef.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    // Ignore transient collapsed scale during first frame of spring entry
+    if (r.width < 10 || r.height < 10) return
+    const prev = cachedBoxRef.current
+    if (
+      prev &&
+      Math.abs(prev.left - r.left) < 1 &&
+      Math.abs(prev.top - r.top) < 1 &&
+      Math.abs(prev.width - r.width) < 1 &&
+      Math.abs(prev.height - r.height) < 1
+    ) {
+      return
+    }
+    const next = { left: r.left, top: r.top, width: r.width, height: r.height }
+    cachedBoxRef.current = next
+    setRect(next)
+  }
 
   useLayoutEffect(() => {
     const el = containerRef.current
     if (!el) return
 
-    const update = () => {
-      const r = el.getBoundingClientRect()
-      setRect((prev) => {
-        if (
-          prev &&
-          Math.abs(prev.left - r.left) < 0.5 &&
-          Math.abs(prev.top - r.top) < 0.5 &&
-          Math.abs(prev.width - r.width) < 0.5 &&
-          Math.abs(prev.height - r.height) < 0.5
-        ) {
-          return prev
-        }
-        return { left: r.left, top: r.top, width: r.width, height: r.height }
-      })
-    }
-
-    update()
-    const ro = new ResizeObserver(update)
+    measureRect()
+    const ro = new ResizeObserver(measureRect)
     ro.observe(el)
-    window.addEventListener('resize', update)
-    const raf = requestAnimationFrame(update)
+    window.addEventListener('resize', measureRect)
+
+    // Re-sample once spring entrance animation settles so desktop wallpaper refraction aligns pixel-for-pixel
+    const settle1 = window.setTimeout(measureRect, 180)
+    const settle2 = window.setTimeout(measureRect, 420)
+
     return () => {
       ro.disconnect()
-      window.removeEventListener('resize', update)
-      cancelAnimationFrame(raf)
+      window.removeEventListener('resize', measureRect)
+      window.clearTimeout(settle1)
+      window.clearTimeout(settle2)
     }
-  }, [containerRef, viewport, backdropUrl])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewport, backdropUrl, backdropMode])
 
-  // Also refresh rect gently when layout shifts
   useEffect(() => {
-    const id = window.setTimeout(() => {
-      const el = containerRef.current
-      if (!el) return
-      const r = el.getBoundingClientRect()
-      setRect({ left: r.left, top: r.top, width: r.width, height: r.height })
-    }, 80)
-    return () => window.clearTimeout(id)
-  }, [containerRef, children])
+    const raf = requestAnimationFrame(measureRect)
+    return () => cancelAnimationFrame(raf)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roundedClass])
 
-  const isLight = theme === 'liquid-light'
-  const isLiquid = theme === 'liquid-dark' || theme === 'liquid-light'
+  const isLight = resolvedMode === 'light'
+  const meta = getMaterialMeta(material)
+  const effectiveBlur = Math.round(blurStrength * meta.blurMultiplier)
+  const useRefract = meta.usesRefraction && refractionStrength > 0
+  // Dynamic bleed prevents blurred edge fade even for Mica Silk's wide blur radius
+  const bleedPx = Math.max(28, effectiveBlur + 14)
 
-  // Calculate exact pixel-aligned desktop wallpaper/live backdrop coordinates
   let bgStyle: React.CSSProperties | undefined
   if (backdropUrl && viewport && rect) {
     if (backdropMode === 'live') {
-      // Live capture covers the exact window rectangle
       bgStyle = {
         backgroundImage: `url("${backdropUrl}")`,
         backgroundSize: `${viewport.winWidth}px ${viewport.winHeight}px`,
-        backgroundPosition: `${-rect.left}px ${-rect.top}px`,
+        backgroundPosition: `${-rect.left + bleedPx}px ${-rect.top + bleedPx}px`,
         backgroundRepeat: 'no-repeat',
       }
     } else {
-      // Wallpaper covers the entire primary monitor
       const absX = viewport.winLeft + rect.left
       const absY = viewport.winTop + rect.top
       bgStyle = {
         backgroundImage: `url("${backdropUrl}")`,
         backgroundSize: `${viewport.screenWidth}px ${viewport.screenHeight}px`,
-        backgroundPosition: `${-absX}px ${-absY}px`,
+        backgroundPosition: `${-absX + bleedPx}px ${-absY + bleedPx}px`,
         backgroundRepeat: 'no-repeat',
       }
     }
   }
 
-  const tintAlpha = Math.max(0.18, Math.min(0.88, opacity))
-  const tintBackground =
-    theme === 'liquid-light'
-      ? `linear-gradient(155deg, rgba(255,255,255,${Math.min(0.76, tintAlpha * 0.85)}) 0%, rgba(235,244,255,${Math.min(0.58, tintAlpha * 0.65)}) 52%, rgba(255,255,255,${Math.min(0.66, tintAlpha * 0.72)}) 100%)`
-      : theme === 'liquid-dark'
-        ? `linear-gradient(155deg, rgba(32,38,54,${tintAlpha * 0.74}) 0%, rgba(16,20,30,${tintAlpha * 0.82}) 55%, rgba(28,34,48,${tintAlpha * 0.72}) 100%)`
-        : `linear-gradient(180deg, rgba(26,28,34,${Math.min(0.9, tintAlpha * 0.96)}) 0%, rgba(18,20,24,${Math.min(0.94, tintAlpha * 1.02)}) 100%)`
+  const filterChain = `${useRefract ? 'url(#liquid-glass-refract) ' : ''}blur(${effectiveBlur}px) saturate(${meta.saturatePercent}%) brightness(${isLight ? 1.07 : 0.92})`
+  const tintBackground = getTintGradient(material, isLight, opacity)
+  const rimClass = getRimClass(material, isLight)
 
-  const rimClass =
-    theme === 'liquid-light'
-      ? 'liquid-rim-light'
-      : theme === 'liquid-dark'
-        ? 'liquid-rim-dark'
-        : 'acrylic-rim-dark'
-
+  // Zero-rerender cursor specular glow written directly to DOM CSS custom properties
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const glow = glowRef.current
     const el = containerRef.current
-    if (!el) return
+    if (!glow || !el) return
     const r = el.getBoundingClientRect()
-    setMousePos({ x: e.clientX - r.left, y: e.clientY - r.top, active: true })
+    const x = e.clientX - r.left
+    const y = e.clientY - r.top
+    glow.style.opacity = '1'
+    glow.style.background = isLight
+      ? `radial-gradient(240px circle at ${x}px ${y}px, rgba(255,255,255,0.58), transparent 66%)`
+      : `radial-gradient(260px circle at ${x}px ${y}px, rgba(255,255,255,0.18), transparent 66%)`
+  }
+
+  const handleMouseLeave = () => {
+    if (glowRef.current) glowRef.current.style.opacity = '0'
   }
 
   return (
     <div
       ref={containerRef}
       onMouseMove={handleMouseMove}
-      onMouseLeave={() => setMousePos((p) => ({ ...p, active: false }))}
-      className={`relative ${roundedClass} ${rimClass} ${className}`}
+      onMouseLeave={handleMouseLeave}
+      className={`relative transition-shadow duration-300 ${roundedClass} ${rimClass} ${
+        isLight ? 'text-slate-800' : 'text-white/95'
+      } ${className}`}
       style={{ overflow: allowOverflow ? 'visible' : 'hidden' }}
     >
-      {/* Clipped glass visual stack so backdrop blur & refraction stay crisp inside radius */}
+      {/* Clipped optical glass layer stack */}
       <div className={`pointer-events-none absolute inset-0 overflow-hidden ${roundedClass}`}>
-        {/* Layer 1: Aligned real desktop wallpaper / live screen capture with optical refraction + blur */}
+        {/* Layer 1: Pixel-aligned desktop wallpaper or live screen capture with optical refraction + single-pass blur */}
         {bgStyle && (
           <div
-            className="absolute -inset-6"
+            className="absolute transition-[filter] duration-300"
             style={{
+              top: -bleedPx,
+              right: -bleedPx,
+              bottom: -bleedPx,
+              left: -bleedPx,
               ...bgStyle,
-              backgroundPosition:
-                bgStyle.backgroundPosition && rect && viewport
-                  ? backdropMode === 'live'
-                    ? `${-rect.left + 24}px ${-rect.top + 24}px`
-                    : `${-(viewport.winLeft + rect.left) + 24}px ${-(viewport.winTop + rect.top) + 24}px`
-                  : bgStyle.backgroundPosition,
-              filter: isLiquid
-                ? isLight
-                  ? 'url(#liquid-glass-refract) blur(18px) saturate(180%) brightness(1.08)'
-                  : 'url(#liquid-glass-refract) blur(20px) saturate(175%) brightness(0.92)'
-                : 'blur(26px) saturate(135%) brightness(0.84)',
+              filter: filterChain,
             }}
           />
         )}
 
-        {/* Layer 2: Translucent glass tint + CSS backdrop fallback */}
+        {/* Layer 2: Material tint (ONLY apply CSS backdropFilter as fallback when no desktop bgStyle is active, preventing double-blur / double-saturation!) */}
         <div
-          className="absolute inset-0"
-          style={{
-            background: tintBackground,
-            backdropFilter: isLiquid ? 'blur(22px) saturate(180%)' : 'blur(28px) saturate(130%)',
-            WebkitBackdropFilter: isLiquid ? 'blur(22px) saturate(180%)' : 'blur(28px) saturate(130%)',
-          }}
+          className="absolute inset-0 transition-colors duration-300"
+          style={
+            bgStyle
+              ? { background: tintBackground }
+              : {
+                  background: tintBackground,
+                  backdropFilter: `blur(${Math.max(10, effectiveBlur)}px) saturate(${meta.saturatePercent}%)`,
+                  WebkitBackdropFilter: `blur(${Math.max(10, effectiveBlur)}px) saturate(${meta.saturatePercent}%)`,
+                }
+          }
         />
 
-        {/* Layer 3: Liquid Glass top curved specular sheen */}
-        {isLiquid && (
+        {/* Layer 3: Animated iridescent aurora sheen (Aurora Prism) */}
+        {meta.usesAurora && (
           <div
-            className="absolute inset-x-0 top-0 h-[44%]"
+            className="aurora-drift absolute -inset-8"
             style={{
+              opacity: isLight ? 0.44 : 0.34,
               background: isLight
-                ? 'linear-gradient(180deg, rgba(255,255,255,0.62) 0%, rgba(255,255,255,0.14) 58%, rgba(255,255,255,0) 100%)'
-                : 'linear-gradient(180deg, rgba(255,255,255,0.20) 0%, rgba(255,255,255,0.04) 55%, rgba(255,255,255,0) 100%)',
+                ? 'radial-gradient(60% 70% at 18% 20%, rgba(56,189,248,0.45), transparent 60%), radial-gradient(55% 75% at 82% 80%, rgba(192,132,252,0.42), transparent 60%), radial-gradient(50% 60% at 52% 10%, rgba(244,114,182,0.34), transparent 58%)'
+                : 'radial-gradient(60% 70% at 18% 20%, rgba(56,189,248,0.48), transparent 60%), radial-gradient(55% 75% at 82% 80%, rgba(167,139,250,0.44), transparent 60%), radial-gradient(50% 60% at 55% 15%, rgba(244,114,182,0.35), transparent 58%)',
             }}
           />
         )}
 
-        {/* Layer 4: Subtle chromatic liquid edge glow */}
-        {isLiquid && (
+        {/* Layer 4: Zero-GPU-cost tiled Win11 Acrylic micro-grain */}
+        {meta.usesGrain && (
           <div
-            className={`absolute inset-0 ${roundedClass}`}
+            className="acrylic-grain-overlay absolute inset-0"
+            style={{ opacity: isLight ? 0.045 : 0.055 }}
+          />
+        )}
+
+        {/* Layer 5: Curved specular top dome reflection */}
+        {(material === 'liquid-glass' ||
+          material === 'crystal-clear' ||
+          material === 'aurora-prism') && (
+          <div
+            className="absolute inset-x-0 top-0 h-[46%]"
             style={{
               background: isLight
-                ? 'radial-gradient(120% 80% at 15% 0%, rgba(125,211,252,0.24), transparent 55%), radial-gradient(110% 80% at 88% 100%, rgba(196,181,253,0.22), transparent 55%)'
-                : 'radial-gradient(120% 80% at 15% 0%, rgba(96,165,250,0.16), transparent 52%), radial-gradient(110% 80% at 88% 100%, rgba(167,139,250,0.14), transparent 55%)',
+                ? material === 'crystal-clear'
+                  ? 'linear-gradient(180deg, rgba(255,255,255,0.78) 0%, rgba(255,255,255,0.18) 45%, rgba(255,255,255,0) 100%)'
+                  : 'linear-gradient(180deg, rgba(255,255,255,0.64) 0%, rgba(255,255,255,0.14) 55%, rgba(255,255,255,0) 100%)'
+                : material === 'crystal-clear'
+                  ? 'linear-gradient(180deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.06) 44%, rgba(255,255,255,0) 100%)'
+                  : 'linear-gradient(180deg, rgba(255,255,255,0.2) 0%, rgba(255,255,255,0.04) 54%, rgba(255,255,255,0) 100%)',
             }}
           />
         )}
 
-        {/* Layer 5: Cursor-following specular highlight */}
+        {/* Layer 6: Liquid chromatic edge ambient highlight */}
+        {material === 'liquid-glass' && (
+          <div
+            className="absolute inset-0"
+            style={{
+              background: isLight
+                ? 'radial-gradient(115% 80% at 12% 0%, rgba(125,211,252,0.24), transparent 54%), radial-gradient(110% 80% at 88% 100%, rgba(196,181,253,0.22), transparent 54%)'
+                : 'radial-gradient(115% 80% at 12% 0%, rgba(96,165,250,0.18), transparent 52%), radial-gradient(110% 80% at 88% 100%, rgba(167,139,250,0.16), transparent 54%)',
+            }}
+          />
+        )}
+
+        {/* Layer 7: Zero-rerender interactive cursor specular sheen */}
         <div
+          ref={glowRef}
           className="absolute inset-0 transition-opacity duration-300"
-          style={{
-            opacity: mousePos.active ? 1 : 0,
-            background: isLight
-              ? `radial-gradient(240px circle at ${mousePos.x}px ${mousePos.y}px, rgba(255,255,255,0.52), transparent 68%)`
-              : `radial-gradient(260px circle at ${mousePos.x}px ${mousePos.y}px, rgba(255,255,255,0.16), transparent 68%)`,
-          }}
+          style={{ opacity: 0 }}
         />
       </div>
 
-      {/* Actual foreground content */}
-      <div className={`relative z-10 ${contentClassName}`}>{children}</div>
+      {/* Foreground content (subtle text-shadow boost in Crystal Clear mode for crisp legibility) */}
+      <div
+        className={`relative z-10 ${contentClassName}`}
+        style={
+          material === 'crystal-clear'
+            ? {
+                textShadow: isLight
+                  ? '0 1px 2px rgba(255,255,255,0.75)'
+                  : '0 1px 3px rgba(0,0,0,0.65)',
+              }
+            : undefined
+        }
+      >
+        {children}
+      </div>
     </div>
   )
 }

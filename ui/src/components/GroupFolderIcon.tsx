@@ -86,15 +86,14 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = ({
           boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.4)',
         }}
       />
-      {/* Front translucent glass flap */}
+      {/* Front translucent glass flap — GPU transform-only animation */}
       <div
-        className="absolute inset-x-[7%] bottom-[10%] rounded-[22%] transition-all duration-200 flex items-center justify-center overflow-hidden"
+        className="absolute inset-x-[7%] top-[26%] bottom-[10%] rounded-[22%] transition-transform duration-200 flex items-center justify-center overflow-hidden"
         style={{
-          top: isOpen ? '30%' : '26%',
           background: palette.front,
           boxShadow:
             'inset 0 1.5px 0 rgba(255,255,255,0.72), inset 0 -1px 0 rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.22)',
-          transform: isOpen ? 'perspective(120px) rotateX(-14deg)' : 'none',
+          transform: isOpen ? 'translateY(5%) perspective(120px) rotateX(-16deg)' : 'translateY(0)',
           transformOrigin: 'bottom center',
         }}
       >
@@ -106,13 +105,13 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = ({
           }}
         />
 
-        {/* Mini 2x2 icon preview if group has items */}
+        {/* Mini 2x2 icon preview if group has items (no heavy backdrop-blur on 14px cells) */}
         {previews.length > 0 ? (
           <div className="relative z-10 grid grid-cols-2 gap-[3px] p-[14%] w-full h-full place-items-center">
             {previews.map((item) => (
               <div
                 key={item.id}
-                className="w-full h-full rounded-[22%] bg-black/15 backdrop-blur-xs flex items-center justify-center overflow-hidden p-[1px]"
+                className="w-full h-full rounded-[22%] bg-black/18 flex items-center justify-center overflow-hidden p-[1px]"
               >
                 {item.iconUrl ? (
                   <img
