@@ -1,0 +1,16 @@
+# Build outputs
+host/bin/
+host/obj/
+ui/node_modules/
+ui/dist/
+dist/
+publish/
+release/
+
+# Local user data & caches
+data/
+*.user
+*.suo
+.vs/
+.DS_Store
+Thumbs.db
