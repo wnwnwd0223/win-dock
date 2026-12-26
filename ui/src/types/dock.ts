@@ -70,6 +70,7 @@ export interface RecycleBinState {
 export interface PerformanceState {
   tier: PerformanceTier
   cpu: number
+  gpu: number
   mem: number
   onBattery: boolean
   powerSaver: boolean

@@ -185,7 +185,7 @@ class HostBridge {
         autoStart: false,
         systemLight: window.matchMedia?.('(prefers-color-scheme: light)').matches ?? false,
         hotkeyRegistered: true,
-        performanceState: { tier: 'normal', cpu: 12, mem: 42, onBattery: false, powerSaver: false },
+        performanceState: { tier: 'normal', cpu: 12, gpu: 8, mem: 42, onBattery: false, powerSaver: false },
       }
     }
     const res = await this.request<InitStatePayload>('getInitState')

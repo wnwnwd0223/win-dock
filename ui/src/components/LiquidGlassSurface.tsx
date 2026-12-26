@@ -177,6 +177,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
 
     const drawBackdropCanvas = useCallback(
       (forceRepaint = false) => {
+        if (isMinimal) return
         const canvas = bgCanvasRef.current
         if (!canvas) return
         if ((freezeRef.current || pausedRef.current) && !forceRepaint && canvas.dataset.painted === '1') return
@@ -297,15 +298,19 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     const aberrationIntensity = +(baseAberration * refractRamp).toFixed(2)
     const effectiveElasticity = paused || !isOfficialLiquid || isDegraded ? 0 : Math.max(0, Math.min(0.35, elasticity))
 
-    const effectiveTintOpacity = canvasFallbackTint ? Math.max(0.76, opacity) : isDegraded ? Math.max(0.32, opacity) : opacity
+    const effectiveTintOpacity = isMinimal
+      ? Math.max(0.84, opacity)
+      : canvasFallbackTint ? Math.max(0.76, opacity) : isDegraded ? Math.max(0.48, opacity) : opacity
     const tintBackground = effectiveTintOpacity > 0.01 ? getFrostedTintGradient(material, isLight, effectiveTintOpacity) : undefined
-    const outerShadowClass = isOfficialLiquid
-      ? isLight ? 'shadow-[0_16px_42px_-12px_rgba(15,23,42,0.24)]' : 'shadow-[0_18px_48px_-12px_rgba(0,0,0,0.48)]'
-      : material === 'frosted-acrylic'
-        ? isLight ? 'rim-acrylic-light' : 'rim-acrylic-dark'
-        : isLight ? 'rim-mica-light' : 'rim-mica-dark'
+    const outerShadowClass = isMinimal
+      ? isLight ? 'shadow-md' : 'shadow-lg'
+      : isOfficialLiquid
+        ? isLight ? 'shadow-[0_16px_42px_-12px_rgba(15,23,42,0.24)]' : 'shadow-[0_18px_48px_-12px_rgba(0,0,0,0.48)]'
+        : material === 'frosted-acrylic'
+          ? isLight ? 'rim-acrylic-light' : 'rim-acrylic-dark'
+          : isLight ? 'rim-mica-light' : 'rim-mica-dark'
 
-    const needsTextLegibilityShadow = effectiveTintOpacity < 0.45 || effectiveBlur < 12
+    const needsTextLegibilityShadow = !isMinimal && (effectiveTintOpacity < 0.45 || effectiveBlur < 12)
     const glassW = rect ? Math.ceil(rect.width) : 0
     const glassH = rect ? Math.ceil(rect.height) : 0
 
@@ -319,7 +324,8 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
           className="pointer-events-none absolute inset-0"
           style={{ isolation: 'isolate', clipPath: `inset(0 round ${cornerRadiusPx}px)` }}
         >
-          {glassW > 0 && glassH > 0 && (
+          {/* In minimal tier (e.g. GPU 80-100% under video interpolation): ZERO canvas/blur/SVG/WebGL work -> pure CSS zero-stall glass! */}
+          {!isMinimal && glassW > 0 && glassH > 0 && (
             <canvas
               ref={bgCanvasRef}
               data-lg-bg="1"
@@ -331,7 +337,20 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
             />
           )}
 
-          {useDirectCanvas && glassW > 12 && glassH > 12 ? (
+          {isMinimal ? (
+            <div
+              className="absolute inset-0"
+              style={{
+                borderRadius: `${cornerRadiusPx}px`,
+                background: isLight
+                  ? 'linear-gradient(180deg, rgba(248,250,252,0.92) 0%, rgba(236,242,250,0.90) 100%)'
+                  : 'linear-gradient(180deg, rgba(24,30,44,0.88) 0%, rgba(16,20,30,0.90) 100%)',
+                boxShadow: isLight
+                  ? 'inset 0 0 0 1px rgba(15,23,42,0.12)'
+                  : 'inset 0 0 0 1px rgba(255,255,255,0.18)',
+              }}
+            />
+          ) : useDirectCanvas && glassW > 12 && glassH > 12 ? (
             <>
               {isLight && !canvasFallbackTint && (
                 <>

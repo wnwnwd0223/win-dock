@@ -50,7 +50,7 @@ public partial class MainWindow : Window
     private bool _liveAffinityActive, _isClickThrough = true, _isClosing, _isFullscreenActive, _dockVisibleForLive = true, _isPeekActive, _hotkeyRegistered, _reallyExit;
     private string? _wallpaperUrl;
     private string _lastRunningSig = "", _lastRecentSig = "";
-    private PerformanceState _perfState = new("normal", 0, 0, false, false);
+    private PerformanceState _perfState = new("normal", 0, 0, 0, false, false);
 
     private uint WebViewPid => WebView.CoreWebView2?.BrowserProcessId ?? 0;
 
@@ -111,31 +111,34 @@ public partial class MainWindow : Window
     private void UpdateLiveBackdropPauseState()
     {
         if (_liveBackdropService == null) return;
-        bool paused = !_dockVisibleForLive || _isPeekActive || _isFullscreenActive || _perfState.Tier == "minimal";
-        _liveBackdropService.SetFrameIntervalMs(_perfState.Tier == "reduced" ? 100 : 33);
+        // Pause DXGI capture completely when GPU is busy (>=60%) or in minimal tier so we never fight GPU shaders/video interpolation
+        bool paused = !_dockVisibleForLive || _isPeekActive || _isFullscreenActive || _perfState.Tier == "minimal" || _perfState.GpuPercent >= 60;
+        _liveBackdropService.SetFrameIntervalMs(_perfState.Tier == "reduced" ? 125 : 33);
         _liveBackdropService.SetPaused(paused);
     }
 
     private static object BuildPerfPayload(PerformanceState s) => new
     {
-        tier = s.Tier, cpu = s.CpuPercent, mem = s.MemoryPercent, onBattery = s.OnBattery, powerSaver = s.PowerSaver
+        tier = s.Tier, cpu = s.CpuPercent, gpu = s.GpuPercent, mem = s.MemoryPercent, onBattery = s.OnBattery, powerSaver = s.PowerSaver
     };
 
     private void ApplyPerformanceState(PerformanceState next, bool forcePush = false)
     {
         bool tierChanged = next.Tier != _perfState.Tier;
+        bool gpuCrossedThreshold = (next.GpuPercent >= 60) != (_perfState.GpuPercent >= 60);
         bool significantDelta = Math.Abs(next.CpuPercent - _perfState.CpuPercent) >= 6 ||
+                                Math.Abs(next.GpuPercent - _perfState.GpuPercent) >= 5 ||
                                 Math.Abs(next.MemoryPercent - _perfState.MemoryPercent) >= 4 ||
                                 next.OnBattery != _perfState.OnBattery ||
                                 next.PowerSaver != _perfState.PowerSaver;
         _perfState = next;
 
-        if (tierChanged)
+        if (tierChanged || gpuCrossedThreshold)
         {
             UpdateLiveBackdropPauseState();
-            if (_systemStateTimer != null)
+            if (tierChanged && _systemStateTimer != null)
             {
-                int ms = next.Tier switch { "minimal" => 2000, "reduced" => 1400, _ => 950 };
+                int ms = next.Tier switch { "minimal" => 1500, "reduced" => 1200, _ => 950 };
                 _systemStateTimer.Interval = TimeSpan.FromMilliseconds(ms);
             }
         }
@@ -865,6 +868,12 @@ public partial class MainWindow : Window
             RefreshWallpaperAssetAsync(pushEvent: false, reqId: reqId);
             return;
         }
+        // Under heavy GPU load or minimal mode, return static wallpaper in 0ms instead of blocking on DwmFlush / DXGI!
+        if (_perfState.Tier == "minimal" || _perfState.GpuPercent >= 60)
+        {
+            SendResponse(reqId, new { backdropUrl = _wallpaperUrl, mode = "live", viewport = GetViewportMetrics() });
+            return;
+        }
 
         await _liveCaptureGate.WaitAsync();
         try
@@ -1106,7 +1115,7 @@ public partial class MainWindow : Window
 
                     if (rb != null && (rb.ItemCount != _lastRecycleCount || rb.SizeBytes != _lastRecycleBytes))
                         PushRecycleBinState(rb);
-                }, DispatcherPriority.Background);
+                }, DispatcherPriority.Normal);
             }
             catch { }
             finally { Interlocked.Exchange(ref _systemStateScanInFlight, 0); }
@@ -1115,7 +1124,7 @@ public partial class MainWindow : Window
 
     private void StartSystemStateLoop()
     {
-        _systemStateTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(950) };
+        _systemStateTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(950) };
         _systemStateTimer.Tick += (_, _) => TriggerBackgroundSystemStateScan(includeFullscreenAndRecycle: true);
         _systemStateTimer.Start();
     }
@@ -1150,7 +1159,8 @@ public partial class MainWindow : Window
 
     private void StartHitTestLoop()
     {
-        _hitTestTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(8) };
+        // Use Input priority (NOT Render) so mouse hit-testing & click-through never stall when GPU is at 99%!
+        _hitTestTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(8) };
         _hitTestTimer.Tick += (_, _) =>
         {
             if (_isClosing || _hwnd == IntPtr.Zero || !IsVisible) return;
@@ -1337,6 +1347,7 @@ public partial class MainWindow : Window
         }
 
         _isClosing = true;
+        _loadMonitor.Dispose();
         _windowPeekOverlay.Dispose();
         _hitTestTimer?.Stop();
         _systemStateTimer?.Stop();

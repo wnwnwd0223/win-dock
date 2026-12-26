@@ -7,18 +7,36 @@ using Microsoft.Win32;
 
 namespace GlassDock.Native;
 
-public readonly record struct PerformanceState(string Tier, int CpuPercent, int MemoryPercent, bool OnBattery, bool PowerSaver);
+public readonly record struct PerformanceState(string Tier, int CpuPercent, int GpuPercent, int MemoryPercent, bool OnBattery, bool PowerSaver);
 
-public sealed class SystemLoadMonitor
+public sealed class SystemLoadMonitor : IDisposable
 {
+    private const uint PdhFmtDouble = 0x00000200;
+    private const uint PdhMoreData = 0x800007D2;
+
+    [StructLayout(LayoutKind.Explicit, Size = 16)]
+    private struct PDH_FMT_COUNTERVALUE { [FieldOffset(0)] public uint CStatus; [FieldOffset(8)] public double DoubleValue; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PDH_FMT_COUNTERVALUE_ITEM { public IntPtr szName; public PDH_FMT_COUNTERVALUE FmtValue; }
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhOpenQueryW(string? szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+    [DllImport("pdh.dll")] private static extern uint PdhCollectQueryData(IntPtr hQuery);
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)] private static extern uint PdhGetFormattedCounterArrayW(IntPtr hCounter, uint dwFormat, ref uint lpdwBufferSize, out uint lpdwItemCount, IntPtr itemBuffer);
+    [DllImport("pdh.dll")] private static extern uint PdhCloseQuery(IntPtr hQuery);
+
     private ulong _prevIdle, _prevKernel, _prevUser;
-    private bool _hasBaseline;
+    private bool _hasBaseline, _gpuQueryReady, _gpuHasBaseline;
+    private IntPtr _pdhQuery, _pdhGpuCounter;
+    private int _gpuSampleDivider, _lastGpuPercent;
     private string _tier = "normal";
     private int _highReducedStreak, _highMinimalStreak, _recoverStreak;
 
     public PerformanceState Sample(string mode)
     {
         int cpu = ReadCpuPercent();
+        int gpu = ReadGpuPercent();
         int mem = ReadMemoryPercent();
         var (onBattery, powerSaver, batteryPct) = ReadPowerStatus();
 
@@ -34,39 +52,99 @@ public sealed class SystemLoadMonitor
         }
         else
         {
-            bool minimalCond = cpu >= 88 || mem >= 90 || powerSaver;
-            bool reducedCond = minimalCond || cpu >= 70 || mem >= 82 || (onBattery && batteryPct <= 30);
+            bool extremeGpu = gpu >= 92;
+            bool minimalCond = extremeGpu || gpu >= 80 || cpu >= 88 || mem >= 90 || powerSaver;
+            bool reducedCond = minimalCond || gpu >= 62 || cpu >= 70 || mem >= 82 || (onBattery && batteryPct <= 30);
 
             if (_tier == "normal")
             {
                 _highMinimalStreak = minimalCond ? _highMinimalStreak + 1 : 0;
                 _highReducedStreak = reducedCond ? _highReducedStreak + 1 : 0;
                 _recoverStreak = 0;
-                if (_highMinimalStreak >= 3) { _tier = "minimal"; _highMinimalStreak = _highReducedStreak = 0; }
-                else if (_highReducedStreak >= 3) { _tier = "reduced"; _highReducedStreak = 0; }
+                if (extremeGpu || _highMinimalStreak >= 2) { _tier = "minimal"; _highMinimalStreak = _highReducedStreak = 0; }
+                else if (_highReducedStreak >= 2) { _tier = "reduced"; _highReducedStreak = 0; }
             }
             else if (_tier == "reduced")
             {
                 _highMinimalStreak = minimalCond ? _highMinimalStreak + 1 : 0;
-                bool coolNormal = cpu <= 55 && mem <= 75 && !powerSaver && (!onBattery || batteryPct > 35);
+                bool coolNormal = gpu <= 48 && cpu <= 55 && mem <= 75 && !powerSaver && (!onBattery || batteryPct > 35);
                 _recoverStreak = coolNormal ? _recoverStreak + 1 : 0;
-                if (_highMinimalStreak >= 2) { _tier = "minimal"; _highMinimalStreak = _recoverStreak = 0; }
+                if (extremeGpu || _highMinimalStreak >= 2) { _tier = "minimal"; _highMinimalStreak = _recoverStreak = 0; }
                 else if (_recoverStreak >= 5) { _tier = "normal"; _recoverStreak = 0; }
             }
             else
             {
-                bool coolFromMinimal = cpu <= 72 && mem <= 84 && !powerSaver;
+                bool coolFromMinimal = gpu <= 65 && cpu <= 72 && mem <= 84 && !powerSaver;
                 _recoverStreak = coolFromMinimal ? _recoverStreak + 1 : 0;
-                if (_recoverStreak >= 6)
+                if (_recoverStreak >= 5)
                 {
-                    bool stillReduced = cpu > 55 || mem > 75 || (onBattery && batteryPct <= 35);
+                    bool stillReduced = gpu > 48 || cpu > 55 || mem > 75 || (onBattery && batteryPct <= 35);
                     _tier = stillReduced ? "reduced" : "normal";
                     _recoverStreak = _highReducedStreak = _highMinimalStreak = 0;
                 }
             }
         }
 
-        return new PerformanceState(_tier, cpu, mem, onBattery, powerSaver);
+        return new PerformanceState(_tier, cpu, gpu, mem, onBattery, powerSaver);
+    }
+
+    private int ReadGpuPercent()
+    {
+        try
+        {
+            if (!_gpuQueryReady)
+            {
+                _gpuQueryReady = true;
+                if (PdhOpenQueryW(null, IntPtr.Zero, out _pdhQuery) == 0 &&
+                    PdhAddEnglishCounterW(_pdhQuery, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out _pdhGpuCounter) == 0)
+                {
+                    PdhCollectQueryData(_pdhQuery);
+                    _gpuHasBaseline = true;
+                }
+                return 0;
+            }
+            if (!_gpuHasBaseline || _pdhQuery == IntPtr.Zero || _pdhGpuCounter == IntPtr.Zero) return 0;
+            // Sample PDH GPU engines every 2nd tick (~1.9s) to keep background CPU near 0%
+            if ((_gpuSampleDivider++ & 1) == 1) return _lastGpuPercent;
+            if (PdhCollectQueryData(_pdhQuery) != 0) return _lastGpuPercent;
+
+            uint bufSize = 0;
+            uint status = PdhGetFormattedCounterArrayW(_pdhGpuCounter, PdhFmtDouble, ref bufSize, out uint count, IntPtr.Zero);
+            if (status != PdhMoreData || bufSize == 0) return _lastGpuPercent;
+
+            IntPtr buf = Marshal.AllocHGlobal((int)bufSize);
+            try
+            {
+                if (PdhGetFormattedCounterArrayW(_pdhGpuCounter, PdhFmtDouble, ref bufSize, out count, buf) != 0)
+                    return _lastGpuPercent;
+
+                var engineTotals = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                int itemSize = Marshal.SizeOf<PDH_FMT_COUNTERVALUE_ITEM>();
+                for (uint i = 0; i < count; i++)
+                {
+                    var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM>(IntPtr.Add(buf, (int)(i * itemSize)));
+                    if (item.FmtValue.CStatus is not (0u or 1u) || item.szName == IntPtr.Zero) continue;
+                    double v = item.FmtValue.DoubleValue;
+                    if (v <= 0.05 || double.IsNaN(v)) continue;
+                    string name = Marshal.PtrToStringUni(item.szName) ?? "";
+                    int luidIdx = name.IndexOf("luid_", StringComparison.OrdinalIgnoreCase);
+                    string engKey = luidIdx >= 0 ? name[luidIdx..] : name;
+                    engineTotals[engKey] = engineTotals.TryGetValue(engKey, out double prev) ? prev + v : v;
+                }
+
+                double maxEngine = 0;
+                foreach (double sum in engineTotals.Values) if (sum > maxEngine) maxEngine = sum;
+                _lastGpuPercent = Math.Clamp((int)Math.Round(maxEngine), 0, 100);
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { }
+        return _lastGpuPercent;
+    }
+
+    public void Dispose()
+    {
+        if (_pdhQuery != IntPtr.Zero) { try { PdhCloseQuery(_pdhQuery); } catch { } _pdhQuery = IntPtr.Zero; _pdhGpuCounter = IntPtr.Zero; }
     }
 
     private int ReadCpuPercent()

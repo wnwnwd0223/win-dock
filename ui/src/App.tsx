@@ -78,8 +78,10 @@ export default function App() {
   const [systemLight, setSystemLight] = useState(false)
   const [hotkeyRegistered, setHotkeyRegistered] = useState(true)
   const [performanceState, setPerformanceState] = useState<PerformanceState>({
-    tier: 'normal', cpu: 0, mem: 0, onBattery: false, powerSaver: false,
+    tier: 'normal', cpu: 0, gpu: 0, mem: 0, onBattery: false, powerSaver: false,
   })
+  const [jankMinimal, setJankMinimal] = useState(false)
+  const jankTimerRef = useRef<number | null>(null)
 
   const [overlay, setOverlay] = useState<ActiveOverlay>(null)
   const [anchorCenterX, setAnchorCenterX] = useState<number>(window.innerWidth / 2)
@@ -138,7 +140,7 @@ export default function App() {
   windowPreviewOpenRef.current = Boolean(windowPreview)
 
   useEffect(() => () => {
-    clearTimers(replayTimerRef, previewOpenTimerRef, previewCloseTimerRef, peekStartTimerRef, peekEndTimerRef)
+    clearTimers(replayTimerRef, previewOpenTimerRef, previewCloseTimerRef, peekStartTimerRef, peekEndTimerRef, jankTimerRef)
     hostBridge.endWindowPeek()
   }, [])
 
@@ -306,7 +308,7 @@ export default function App() {
     const st = latestRef.current
     const tier = st.config?.settings.performanceMode === 'high' ? 'normal'
       : st.config?.settings.performanceMode === 'eco' ? 'minimal' : st.performanceState.tier
-    if (st.config?.settings.backdropMode === 'live' && tier !== 'minimal') {
+    if (st.config?.settings.backdropMode === 'live' && tier === 'normal' && st.performanceState.gpu < 60) {
       await applyBackdropResult(await hostBridge.refreshBackdrop('live', true))
     }
   }, [applyBackdropResult])
@@ -354,7 +356,7 @@ export default function App() {
       ['recentAppsChanged', (p) => { if (Array.isArray(p?.apps)) syncRecentApps(p.apps) }],
       ['recycleBinChanged', (p) => { if (p && typeof p.itemCount === 'number') setRecycleBin({ itemCount: p.itemCount, sizeBytes: typeof p.sizeBytes === 'number' ? p.sizeBytes : 0 }) }],
       ['performanceStateChanged', (p) => {
-        if (p?.tier) setPerformanceState({ tier: p.tier, cpu: Number(p.cpu ?? 0), mem: Number(p.mem ?? 0), onBattery: Boolean(p.onBattery), powerSaver: Boolean(p.powerSaver) })
+        if (p?.tier) setPerformanceState({ tier: p.tier, cpu: Number(p.cpu ?? 0), gpu: Number(p.gpu ?? 0), mem: Number(p.mem ?? 0), onBattery: Boolean(p.onBattery), powerSaver: Boolean(p.powerSaver) })
       }],
       ['filesOpenedWithApp', (p) => showToast(p?.ok ? `已用目标程序打开 ${p.count ?? 1} 个文件` : '无法使用该程序打开所拖入的文件')],
       ['filesRecycled', (p) => { if (p?.count > 0) showToast(`已将 ${p.count} 个项目移入回收站`) }],
@@ -421,6 +423,32 @@ export default function App() {
     (config?.settings.autoHideFullscreen && fullscreenActive && !hasOpenOverlay)
   )
   useEffect(() => { hostBridge.setDockVisibility(!isDockHidden) }, [isDockHidden])
+
+  // Low-overhead frame-jank safety net (~1.5Hz probe only when Dock visible & not already minimal; 0 idle 144Hz rAF loops)
+  const isAutoPerf = (config?.settings.performanceMode ?? 'auto') === 'auto'
+  useEffect(() => {
+    if (!isAutoPerf || isDockHidden || performanceState.tier === 'minimal' || jankMinimal) return
+    let raf = 0, slowStreak = 0, disposed = false
+    const probe = () => {
+      if (disposed || raf || document.hidden) return
+      const t0 = performance.now()
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        if (disposed) return
+        const dt = performance.now() - t0
+        if (dt > 140 || (dt > 75 && ++slowStreak >= 2)) {
+          slowStreak = 0
+          setJankMinimal(true)
+          clearTimers(jankTimerRef)
+          jankTimerRef.current = window.setTimeout(() => setJankMinimal(false), 8000)
+        } else if (dt < 45) {
+          slowStreak = 0
+        }
+      })
+    }
+    const timer = window.setInterval(probe, 650)
+    return () => { disposed = true; window.clearInterval(timer); if (raf) cancelAnimationFrame(raf) }
+  }, [isAutoPerf, isDockHidden, performanceState.tier, jankMinimal])
 
   const pushInteractiveRectsNow = useCallback(() => {
     const st = latestRef.current
@@ -929,7 +957,7 @@ export default function App() {
   const performanceTier: PerformanceTier = !config ? 'normal'
     : config.settings.performanceMode === 'high' ? 'normal'
     : config.settings.performanceMode === 'eco' ? 'minimal'
-    : performanceState.tier
+    : jankMinimal ? 'minimal' : performanceState.tier
 
   const glass = useMemo<GlassSurfaceConfig | null>(() => {
     if (!config) return null

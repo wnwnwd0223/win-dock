@@ -81,8 +81,8 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
   const shelfBottomGlowVal = Boolean(settings.shelfBottomGlow)
   const waveScaleLabel = (1 + 0.62 * (settings.waveIntensity / 100)).toFixed(2)
   const perfMode = settings.performanceMode ?? 'auto'
-  const perfInfo = performanceState ?? { tier: glass.performanceTier, cpu: 0, mem: 0, onBattery: false, powerSaver: false }
-  const tierMeta = TIER_META[perfInfo.tier] ?? TIER_META.normal
+  const perfInfo = performanceState ?? { tier: glass.performanceTier, cpu: 0, gpu: 0, mem: 0, onBattery: false, powerSaver: false }
+  const tierMeta = TIER_META[glass.performanceTier] ?? TIER_META.normal
 
   const switchTab = (next: SettingsTab) => {
     if (next === tab) return
@@ -475,7 +475,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                         {tierMeta.label}
                       </span>
                       <span className={`text-[10.5px] tabular-nums ${tone.subtle}`}>
-                        CPU {perfInfo.cpu}% · 内存 {perfInfo.mem}%
+                        GPU {perfInfo.gpu}% · CPU {perfInfo.cpu}% · 内存 {perfInfo.mem}%
                         {perfInfo.powerSaver ? ' · 节电模式' : perfInfo.onBattery ? ' · 电池' : ''}
                       </span>
                     </div>
@@ -486,7 +486,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     )}
                   </div>
                   <div className={`text-[10.5px] ${tone.muted}`}>
-                    高负载时自动简化液态折射、倒影、神灯与后台抓屏帧率，切窗、搜索、拖拽等基础功能不受影响
+                    监测 GPU / CPU / 内存与实时帧率；显卡或系统高负载（如视频补帧/游戏）时自动切为纯 CSS 轻量模式并暂停 DXGI 抓屏，基础功能丝滑不卡死
                   </div>
                 </div>
 
