@@ -5,6 +5,7 @@ import type {
   DockAppItem,
   DockConfig,
   DockSettings,
+  GlassMaterial,
   InitStatePayload,
   InteractiveRect,
   RecycleBinState,
@@ -27,8 +28,17 @@ declare global {
 }
 
 type EventHandler = (payload: any) => void
-
 const isWebViewHost = () => Boolean(window.chrome?.webview)
+
+const createBrowserViewport = (): ViewportMetrics => ({
+  screenWidth: window.innerWidth,
+  screenHeight: window.innerHeight,
+  winLeft: 0,
+  winTop: 0,
+  winWidth: window.innerWidth,
+  winHeight: window.innerHeight,
+  dpiScale: window.devicePixelRatio || 1,
+})
 
 export const DEFAULT_SETTINGS: DockSettings = {
   colorMode: 'dark',
@@ -40,6 +50,7 @@ export const DEFAULT_SETTINGS: DockSettings = {
   folderIconAnimation: 'flap-3d',
   motionFeel: 'silky',
   cornerStyle: 'rounded',
+  performanceMode: 'auto',
   autoHide: false,
   autoHideFullscreen: true,
   showRunningIndicators: true,
@@ -78,37 +89,34 @@ const MOCK_DEFAULT_CONFIG: DockConfig = {
   version: 2,
   settings: DEFAULT_SETTINGS,
   items: [
-    {
-      id: 'grp-default',
-      type: 'group',
-      name: '常用分组',
-      path: '',
-      iconUrl: '',
-      groupColor: 'amber',
-      children: [],
-    },
-    {
-      id: 'sys-search',
-      type: 'search',
-      name: '搜索',
-      path: '',
-      iconUrl: '',
-    },
+    { id: 'grp-default', type: 'group', name: '常用分组', path: '', iconUrl: '', groupColor: 'amber', children: [] },
+    { id: 'sys-search', type: 'search', name: '搜索', path: '', iconUrl: '' },
   ],
+}
+
+const LEGACY_MATERIAL_MAP: Record<string, GlassMaterial> = {
+  'liquid-glass': 'ios-liquid',
+  'crystal-clear': 'ios-liquid',
+  'aurora-prism': 'liquid-prism',
+  'obsidian-ceramic': 'frosted-acrylic',
+}
+
+function normalizeMaterial(m: string | undefined): GlassMaterial {
+  if (!m) return 'ios-liquid'
+  return LEGACY_MATERIAL_MAP[m] ?? (m as GlassMaterial)
 }
 
 function normalizeConfig(raw: Partial<DockConfig> | undefined): DockConfig {
   const base = raw ?? MOCK_DEFAULT_CONFIG
-  const mergedSettings = { ...DEFAULT_SETTINGS, ...(base.settings ?? {}) }
-  if ((mergedSettings.material as string) === 'liquid-glass') {
-    mergedSettings.material = 'ios-liquid'
-  }
-  if ((mergedSettings.shelfMaterial as string) === 'liquid-glass' || !mergedSettings.shelfMaterial) {
-    mergedSettings.shelfMaterial = 'ios-liquid'
+  const s = { ...DEFAULT_SETTINGS, ...(base.settings ?? {}) }
+  s.material = normalizeMaterial(s.material)
+  s.shelfMaterial = normalizeMaterial(s.shelfMaterial)
+  if (s.performanceMode !== 'auto' && s.performanceMode !== 'high' && s.performanceMode !== 'eco') {
+    s.performanceMode = 'auto'
   }
   return {
     version: base.version ?? 2,
-    settings: mergedSettings,
+    settings: s,
     items: Array.isArray(base.items) ? base.items : MOCK_DEFAULT_CONFIG.items,
   }
 }
@@ -119,58 +127,38 @@ class HostBridge {
   private seq = 0
 
   constructor() {
-    if (isWebViewHost()) {
-      window.chrome!.webview!.addEventListener('message', (ev) => {
-        try {
-          const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data
-          if (!msg || typeof msg !== 'object') return
-
-          if (msg.type === 'response' && msg.id && this.pending.has(msg.id)) {
-            const resolve = this.pending.get(msg.id)!
-            this.pending.delete(msg.id)
-            resolve(msg.payload)
-          } else if (msg.type === 'event' && msg.name) {
-            const set = this.listeners.get(msg.name)
-            if (set) {
-              set.forEach((fn) => fn(msg.payload))
-            }
-          }
-        } catch {
-          // ignore malformed bridge message
+    if (!isWebViewHost()) return
+    window.chrome!.webview!.addEventListener('message', (ev) => {
+      try {
+        const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data
+        if (!msg || typeof msg !== 'object') return
+        if (msg.type === 'response' && msg.id && this.pending.has(msg.id)) {
+          const resolve = this.pending.get(msg.id)!
+          this.pending.delete(msg.id)
+          resolve(msg.payload)
+        } else if (msg.type === 'event' && msg.name) {
+          this.listeners.get(msg.name)?.forEach((fn) => fn(msg.payload))
         }
-      })
-    }
-  }
-
-  public get isNative(): boolean {
-    return isWebViewHost()
+      } catch { /* ignore malformed bridge message */ }
+    })
   }
 
   public on(eventName: string, handler: EventHandler): () => void {
-    if (!this.listeners.has(eventName)) {
-      this.listeners.set(eventName, new Set())
-    }
-    this.listeners.get(eventName)!.add(handler)
-    return () => {
-      this.listeners.get(eventName)?.delete(handler)
-    }
+    let set = this.listeners.get(eventName)
+    if (!set) this.listeners.set(eventName, (set = new Set()))
+    set.add(handler)
+    return () => { set!.delete(handler) }
   }
 
   private request<T = any>(type: string, payload?: unknown, timeoutMs = 15000): Promise<T> {
-    if (!isWebViewHost()) {
-      return Promise.resolve({} as T)
-    }
+    if (!isWebViewHost()) return Promise.resolve({} as T)
     const id = `req_${++this.seq}_${Date.now()}`
     return new Promise<T>((resolve) => {
-      let timer: number | undefined
-      if (timeoutMs > 0) {
-        timer = window.setTimeout(() => {
-          if (this.pending.has(id)) {
-            this.pending.delete(id)
-            resolve({ ok: false, error: 'timeout' } as T)
-          }
-        }, timeoutMs)
-      }
+      const timer = timeoutMs > 0
+        ? window.setTimeout(() => {
+            if (this.pending.delete(id)) resolve({ ok: false, error: 'timeout' } as T)
+          }, timeoutMs)
+        : undefined
       this.pending.set(id, (res) => {
         if (timer !== undefined) window.clearTimeout(timer)
         resolve(res)
@@ -179,38 +167,29 @@ class HostBridge {
     })
   }
 
+  private call<T>(type: string, fallback: T, payload?: unknown, timeoutMs = 15000): Promise<T> {
+    return isWebViewHost() ? this.request<T>(type, payload, timeoutMs) : Promise.resolve(fallback)
+  }
+
   private fire(type: string, payload?: unknown): void {
-    if (!isWebViewHost()) return
-    window.chrome!.webview!.postMessage(JSON.stringify({ type, payload }))
+    if (isWebViewHost()) window.chrome!.webview!.postMessage(JSON.stringify({ type, payload }))
   }
 
   public async getInitState(): Promise<InitStatePayload> {
     if (!isWebViewHost()) {
       const saved = localStorage.getItem('glassdock_preview_config_v2')
-      const config = normalizeConfig(saved ? JSON.parse(saved) : undefined)
-      const prefersLight = window.matchMedia?.('(prefers-color-scheme: light)').matches ?? false
       return {
-        config,
+        config: normalizeConfig(saved ? JSON.parse(saved) : undefined),
         wallpaperUrl: null,
-        viewport: {
-          screenWidth: window.innerWidth,
-          screenHeight: window.innerHeight,
-          winLeft: 0,
-          winTop: 0,
-          winWidth: window.innerWidth,
-          winHeight: window.innerHeight,
-          dpiScale: window.devicePixelRatio || 1,
-        },
+        viewport: createBrowserViewport(),
         autoStart: false,
-        systemLight: prefersLight,
+        systemLight: window.matchMedia?.('(prefers-color-scheme: light)').matches ?? false,
         hotkeyRegistered: true,
+        performanceState: { tier: 'normal', cpu: 12, mem: 42, onBattery: false, powerSaver: false },
       }
     }
     const res = await this.request<InitStatePayload>('getInitState')
-    return {
-      ...res,
-      config: normalizeConfig(res.config),
-    }
+    return { ...res, config: normalizeConfig(res.config) }
   }
 
   public async saveConfig(config: DockConfig): Promise<{ ok?: boolean; hotkeyRegistered?: boolean }> {
@@ -221,82 +200,46 @@ class HostBridge {
     return this.request('saveConfig', config)
   }
 
-  public setInteractiveRects(rects: InteractiveRect[], hasOpenOverlay: boolean): void {
-    this.fire('setInteractiveRects', { rects, hasOpenOverlay })
-  }
+  public setInteractiveRects = (rects: InteractiveRect[], hasOpenOverlay: boolean) => this.fire('setInteractiveRects', { rects, hasOpenOverlay })
+  public setDockVisibility = (visible: boolean) => this.fire('setDockVisibility', { visible })
+  public peekWindow = (hwnd: number) => this.fire('peekWindow', { hwnd })
+  public endWindowPeek = () => this.fire('endWindowPeek')
+  public dismissAutoHideDock = () => this.fire('dismissAutoHideDock')
+  public exitApp = () => this.fire('exitApp')
 
-  public setDockVisibility(visible: boolean): void {
-    this.fire('setDockVisibility', { visible })
-  }
+  public launch = (path: string, forceNew = false) =>
+    this.call<{ ok: boolean; action?: 'activated' | 'minimized' | 'launched' }>('launch', { ok: true, action: 'launched' }, { path, forceNew })
+  public listAppWindows = (path: string, appKey?: string) =>
+    this.call<{ windows: AppWindowInfo[] }>('listAppWindows', { windows: [] }, { path, appKey }, 6000)
+  public activateAppByKey = (appKey: string) =>
+    this.call<{ ok: boolean; action?: 'activated' | 'minimized' | 'none' }>('activateAppByKey', { ok: true, action: 'activated' }, { appKey })
+  public closeAppWindows = (appKey: string) =>
+    this.call<{ ok: boolean; closed?: number }>('closeAppWindows', { ok: true, closed: 0 }, { appKey })
+  public activateWindow = (hwnd: number, toggleMinimize = true) =>
+    this.call<{ ok: boolean; action?: 'activated' | 'minimized' | 'missing' }>('activateWindow', { ok: true, action: 'activated' }, { hwnd, toggleMinimize })
+  public minimizeWindow = (hwnd: number) => this.call<{ ok: boolean }>('minimizeWindow', { ok: true }, { hwnd })
+  public closeWindow = (hwnd: number) => this.call<{ ok: boolean }>('closeWindow', { ok: true }, { hwnd })
+  public openLocation = (path: string) => this.call<void>('openLocation', undefined, { path })
+  public refreshIcon = (path: string) => this.call<{ iconUrl: string }>('refreshIcon', { iconUrl: '' }, { path })
+  public pickFiles = () => this.call<{ items: DockAppItem[] }>('pickFiles', { items: [] }, undefined, 0)
+  public pickFolder = () => this.call<{ items: DockAppItem[] }>('pickFolder', { items: [] }, undefined, 0)
+  public pickCustomIcon = () => this.call<{ iconUrl: string }>('pickCustomIcon', { iconUrl: '' }, undefined, 0)
+  public listFolder = (path: string, sortBy: 'modified' | 'name' = 'modified', limit = 40) =>
+    this.call<{ exists: boolean; totalCount: number; items: DockAppItem[] }>('listFolder', { exists: true, totalCount: 0, items: [] }, { path, sortBy, limit }, 20000)
+  public openRecycleBin = () => this.call<{ ok: boolean }>('openRecycleBin', { ok: true })
+  public emptyRecycleBin = () => this.call<{ ok: boolean } & Partial<RecycleBinState>>('emptyRecycleBin', { ok: true, itemCount: 0, sizeBytes: 0 }, undefined, 30000)
+  public runSystemCommand = (command: SystemCommandId) => this.call<{ ok: boolean }>('runSystemCommand', { ok: true }, { command }, 20000)
+  public scanShortcuts = () => this.call<{ shortcuts: ScannedShortcut[] }>('scanShortcuts', { shortcuts: [] }, undefined, 60000)
+  public setAutoStart = (enabled: boolean) => this.call<{ enabled: boolean }>('setAutoStart', { enabled }, { enabled })
+  public openDataFolder = () => this.call<void>('openDataFolder', undefined)
 
-  public async launch(
-    path: string,
-    forceNew = false
-  ): Promise<{ ok: boolean; action?: 'activated' | 'minimized' | 'launched' }> {
-    if (!isWebViewHost()) return { ok: true, action: 'launched' }
-    return this.request('launch', { path, forceNew })
-  }
-
-  public async listAppWindows(path: string, appKey?: string): Promise<{ windows: AppWindowInfo[] }> {
-    if (!isWebViewHost()) return { windows: [] }
-    return this.request('listAppWindows', { path, appKey }, 6000)
-  }
-
-  public async activateAppByKey(
-    appKey: string
-  ): Promise<{ ok: boolean; action?: 'activated' | 'minimized' | 'none' }> {
-    if (!isWebViewHost()) return { ok: true, action: 'activated' }
-    return this.request('activateAppByKey', { appKey })
-  }
-
-  public async closeAppWindows(appKey: string): Promise<{ ok: boolean; closed?: number }> {
-    if (!isWebViewHost()) return { ok: true, closed: 0 }
-    return this.request('closeAppWindows', { appKey })
-  }
-
-  public async activateWindow(
-    hwnd: number,
-    toggleMinimize = true
-  ): Promise<{ ok: boolean; action?: 'activated' | 'minimized' | 'missing' }> {
-    if (!isWebViewHost()) return { ok: true, action: 'activated' }
-    return this.request('activateWindow', { hwnd, toggleMinimize })
-  }
-
-  public async minimizeWindow(hwnd: number): Promise<{ ok: boolean }> {
-    if (!isWebViewHost()) return { ok: true }
-    return this.request('minimizeWindow', { hwnd })
-  }
-
-  public async closeWindow(hwnd: number): Promise<{ ok: boolean }> {
-    if (!isWebViewHost()) return { ok: true }
-    return this.request('closeWindow', { hwnd })
-  }
-
-  public peekWindow(hwnd: number): void {
-    this.fire('peekWindow', { hwnd })
-  }
-
-  public endWindowPeek(): void {
-    this.fire('endWindowPeek')
-  }
-
-  public async openLocation(path: string): Promise<void> {
-    await this.request('openLocation', { path })
-  }
-
-  public async refreshIcon(path: string): Promise<{ iconUrl: string }> {
-    if (!isWebViewHost()) return { iconUrl: '' }
-    return this.request('refreshIcon', { path })
-  }
-
-  public async pickFiles(): Promise<{ items: DockAppItem[] }> {
-    if (!isWebViewHost()) return { items: [] }
-    return this.request('pickFiles', undefined, 0)
-  }
-
-  public async pickFolder(): Promise<{ items: DockAppItem[] }> {
-    if (!isWebViewHost()) return { items: [] }
-    return this.request('pickFolder', undefined, 0)
+  public refreshBackdrop(mode: BackdropMode, fullWindow = false): Promise<{
+    backdropUrl: string | null
+    mode: BackdropMode
+    viewport: ViewportMetrics
+    captureRect?: CaptureRect | null
+  }> {
+    return this.call('refreshBackdrop', { backdropUrl: null, mode, viewport: createBrowserViewport() }, { mode, fullWindow })
   }
 
   public dropFiles(
@@ -304,100 +247,15 @@ class HostBridge {
     targetGroupId: string | null,
     opts?: { dropAction?: 'add' | 'openWithApp' | 'recycle'; targetAppPath?: string }
   ): void {
-    if (!isWebViewHost()) return
     const arr = Array.from(files)
-    if (arr.length === 0) return
-    if (window.chrome?.webview?.postMessageWithAdditionalObjects) {
-      window.chrome.webview.postMessageWithAdditionalObjects(
-        JSON.stringify({
-          type: 'dropFiles',
-          payload: {
-            targetGroupId,
-            dropAction: opts?.dropAction ?? 'add',
-            targetAppPath: opts?.targetAppPath ?? '',
-          },
-        }),
-        arr
-      )
-    }
-  }
-
-  public async listFolder(
-    path: string,
-    sortBy: 'modified' | 'name' = 'modified',
-    limit = 40
-  ): Promise<{ exists: boolean; totalCount: number; items: DockAppItem[] }> {
-    if (!isWebViewHost()) return { exists: true, totalCount: 0, items: [] }
-    return this.request('listFolder', { path, sortBy, limit }, 20000)
-  }
-
-  public async openRecycleBin(): Promise<{ ok: boolean }> {
-    if (!isWebViewHost()) return { ok: true }
-    return this.request('openRecycleBin')
-  }
-
-  public async emptyRecycleBin(): Promise<{ ok: boolean } & Partial<RecycleBinState>> {
-    if (!isWebViewHost()) return { ok: true, itemCount: 0, sizeBytes: 0 }
-    return this.request('emptyRecycleBin', undefined, 30000)
-  }
-
-  public async runSystemCommand(command: SystemCommandId): Promise<{ ok: boolean }> {
-    if (!isWebViewHost()) return { ok: true }
-    return this.request('runSystemCommand', { command }, 20000)
-  }
-
-  public async pickCustomIcon(): Promise<{ iconUrl: string }> {
-    if (!isWebViewHost()) return { iconUrl: '' }
-    return this.request('pickCustomIcon', undefined, 0)
-  }
-
-  public async scanShortcuts(): Promise<{ shortcuts: ScannedShortcut[] }> {
-    if (!isWebViewHost()) return { shortcuts: [] }
-    return this.request('scanShortcuts', undefined, 60000)
-  }
-
-  public async refreshBackdrop(
-    mode: BackdropMode,
-    fullWindow = false
-  ): Promise<{
-    backdropUrl: string | null
-    mode: BackdropMode
-    viewport: ViewportMetrics
-    captureRect?: CaptureRect | null
-  }> {
-    if (!isWebViewHost()) {
-      return {
-        backdropUrl: null,
-        mode,
-        viewport: {
-          screenWidth: window.innerWidth,
-          screenHeight: window.innerHeight,
-          winLeft: 0,
-          winTop: 0,
-          winWidth: window.innerWidth,
-          winHeight: window.innerHeight,
-          dpiScale: window.devicePixelRatio || 1,
-        },
-      }
-    }
-    return this.request('refreshBackdrop', { mode, fullWindow })
-  }
-
-  public async setAutoStart(enabled: boolean): Promise<{ enabled: boolean }> {
-    if (!isWebViewHost()) return { enabled }
-    return this.request('setAutoStart', { enabled })
-  }
-
-  public dismissAutoHideDock(): void {
-    this.fire('dismissAutoHideDock')
-  }
-
-  public async openDataFolder(): Promise<void> {
-    await this.request('openDataFolder')
-  }
-
-  public exitApp(): void {
-    this.fire('exitApp')
+    if (!isWebViewHost() || arr.length === 0 || !window.chrome?.webview?.postMessageWithAdditionalObjects) return
+    window.chrome.webview.postMessageWithAdditionalObjects(
+      JSON.stringify({
+        type: 'dropFiles',
+        payload: { targetGroupId, dropAction: opts?.dropAction ?? 'add', targetAppPath: opts?.targetAppPath ?? '' },
+      }),
+      arr
+    )
   }
 }
 

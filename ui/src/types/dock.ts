@@ -13,15 +13,14 @@ export type GlassMaterial =
   | 'obsidian-ceramic'
 
 export type DockStyle = 'glass-shelf' | 'floating-pill'
-
 export type BackdropMode = 'wallpaper' | 'live'
-
-export type HoverEffect =
-  | 'macos-wave'
-  | 'jelly-bounce'
-  | 'float-glow'
-  | 'tilt-3d'
-  | 'minimal-scale'
+export type HoverEffect = 'macos-wave' | 'jelly-bounce' | 'float-glow' | 'tilt-3d' | 'minimal-scale'
+export type FolderIconAnimation = 'flap-3d' | 'ios-shrink' | 'genie-beam' | 'minimal'
+export type MotionFeel = 'silky' | 'bouncy' | 'crisp'
+export type CornerStyle = 'pill' | 'rounded' | 'sharp'
+export type GroupColor = 'amber' | 'sky' | 'violet' | 'emerald' | 'rose' | 'silver'
+export type PerformanceMode = 'auto' | 'high' | 'eco'
+export type PerformanceTier = 'normal' | 'reduced' | 'minimal'
 
 export type DrawerAnimation =
   | 'gsap-flip'
@@ -31,7 +30,6 @@ export type DrawerAnimation =
   | 'gsap-3d-flip'
   | 'macos-fan'
   | 'gsap-snappy'
-  // Legacy aliases auto-normalized at runtime for existing config.json files
   | 'genie-snapdom'
   | 'bubble-jelly'
   | 'bubble-unfold'
@@ -44,12 +42,6 @@ export type DrawerAnimation =
   | 'smooth-slide'
   | 'blur-bloom'
   | 'snappy-fade'
-
-export type FolderIconAnimation = 'flap-3d' | 'ios-shrink' | 'genie-beam' | 'minimal'
-
-export type MotionFeel = 'silky' | 'bouncy' | 'crisp'
-export type CornerStyle = 'pill' | 'rounded' | 'sharp'
-export type GroupColor = 'amber' | 'sky' | 'violet' | 'emerald' | 'rose' | 'silver'
 
 export interface DockAppItem {
   id: string
@@ -73,6 +65,14 @@ export interface DockEntry {
 export interface RecycleBinState {
   itemCount: number
   sizeBytes: number
+}
+
+export interface PerformanceState {
+  tier: PerformanceTier
+  cpu: number
+  mem: number
+  onBattery: boolean
+  powerSaver: boolean
 }
 
 export interface AppWindowInfo {
@@ -118,6 +118,7 @@ export interface DockSettings {
   folderIconAnimation: FolderIconAnimation
   motionFeel: MotionFeel
   cornerStyle: CornerStyle
+  performanceMode?: PerformanceMode
   autoHide: boolean
   autoHideFullscreen: boolean
   showRunningIndicators: boolean
@@ -175,19 +176,14 @@ export interface ViewportMetrics {
   dpiScale: number
 }
 
-export interface CaptureRect {
+export interface ScreenRect {
   x: number
   y: number
   width: number
   height: number
 }
-
-export interface InteractiveRect {
-  x: number
-  y: number
-  width: number
-  height: number
-}
+export type CaptureRect = ScreenRect
+export type InteractiveRect = ScreenRect
 
 export interface InitStatePayload {
   config: DockConfig
@@ -201,4 +197,5 @@ export interface InitStatePayload {
   runningApps?: Record<string, number>
   recentApps?: RecentRunningApp[]
   fullscreen?: boolean
+  performanceState?: PerformanceState
 }

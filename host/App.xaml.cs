@@ -1,6 +1,4 @@
-﻿using System;
-using System.Threading;
-using System.Windows;
+﻿using System.Windows;
 using GlassDock.Native;
 
 namespace GlassDock;
@@ -24,11 +22,7 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        // Allow Windows shutdown / restart / logoff without blocking
-        SessionEnding += (_, _) =>
-        {
-            _mainWindow?.ForceExitFromSystem();
-        };
+        SessionEnding += (_, _) => _mainWindow?.ForceExitFromSystem();
 
         bool isDev = Array.Exists(e.Args, a => a.Equals("--dev", StringComparison.OrdinalIgnoreCase)) ||
                      Environment.GetEnvironmentVariable("GLASSDOCK_DEV") == "1";

@@ -1,37 +1,29 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using GlassDock.Models;
 
 namespace GlassDock.Native;
 
 public static class ShellHelper
 {
+    private static readonly string[] IgnoredShortcutTokens = ["uninstall", "卸载", "readme", "help"];
+
     public static bool LaunchItem(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
         try
         {
             string ext = Path.GetExtension(path).ToLowerInvariant();
-            bool preserveShellWorkingDir = ext == ".lnk" || ext == ".url";
-
-            var psi = new ProcessStartInfo
+            bool preserveShellWorkingDir = ext is ".lnk" or ".url";
+            using var _ = Process.Start(new ProcessStartInfo
             {
                 FileName = path,
                 UseShellExecute = true,
-                WorkingDirectory = !preserveShellWorkingDir && File.Exists(path)
-                    ? Path.GetDirectoryName(path) ?? ""
-                    : ""
-            };
-            using var proc = Process.Start(psi);
+                WorkingDirectory = !preserveShellWorkingDir && File.Exists(path) ? Path.GetDirectoryName(path) ?? "" : ""
+            });
             return true;
         }
-        catch
-        {
-            return false;
-        }
+        catch { return false; }
     }
 
     public static void OpenInExplorer(string path)
@@ -39,23 +31,17 @@ public static class ShellHelper
         if (string.IsNullOrWhiteSpace(path)) return;
         try
         {
-            ProcessStartInfo? psi = null;
+            string? args = null;
             if (File.Exists(path))
-            {
-                psi = new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true };
-            }
+                args = $"/select,\"{path}\"";
             else if (Directory.Exists(path))
             {
-                // Avoid trailing \" quote-escaping bug for drive roots like C:\
                 string safeDir = path.EndsWith("\\") && path.Length > 3 ? path.TrimEnd('\\') : path;
-                string arg = safeDir.EndsWith("\\") ? $"\"{safeDir}\\\"" : $"\"{safeDir}\"";
-                psi = new ProcessStartInfo("explorer.exe", arg) { UseShellExecute = true };
+                args = safeDir.EndsWith("\\") ? $"\"{safeDir}\\\"" : $"\"{safeDir}\"";
             }
 
-            if (psi != null)
-            {
-                using var proc = Process.Start(psi);
-            }
+            if (args != null)
+                using (Process.Start(new ProcessStartInfo("explorer.exe", args) { UseShellExecute = true })) { }
         }
         catch { }
     }
@@ -67,15 +53,11 @@ public static class ShellHelper
             var dirInfo = new DirectoryInfo(path);
             return string.IsNullOrEmpty(dirInfo.Name) ? path : dirInfo.Name;
         }
-
         string name = Path.GetFileNameWithoutExtension(path);
         return string.IsNullOrWhiteSpace(name) ? Path.GetFileName(path) : name;
     }
 
-    /// <summary>
-    /// Must be called on an STA thread because IShellItemImageFactory is Shell COM.
-    /// Keeps OneDrive cloud-placeholder .lnk files (ReparsePoint files) while skipping ReparsePoint directories to avoid symlink cycles.
-    /// </summary>
+    /// <summary>Must run on STA thread (IShellItemImageFactory COM). Skips directory ReparsePoints to avoid symlink loops.</summary>
     public static List<ScannedShortcut> ScanSystemShortcuts(string iconsDir)
     {
         const int MaxShortcuts = 180;
@@ -83,51 +65,45 @@ public static class ShellHelper
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        var scanTargets = new (string Dir, string Source, bool Recursive)[]
-        {
-            (Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "桌面", false),
-            (Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "公共桌面", false),
-            (Environment.GetFolderPath(Environment.SpecialFolder.Programs), "开始菜单", true),
-            (Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "公共开始菜单", true),
-        };
+        (Environment.SpecialFolder Folder, string Source, bool Recursive)[] scanTargets =
+        [
+            (Environment.SpecialFolder.DesktopDirectory, "桌面", false),
+            (Environment.SpecialFolder.CommonDesktopDirectory, "公共桌面", false),
+            (Environment.SpecialFolder.Programs, "开始菜单", true),
+            (Environment.SpecialFolder.CommonPrograms, "公共开始菜单", true)
+        ];
 
-        foreach (var (dir, source, recursive) in scanTargets)
+        foreach (var (folder, source, recursive) in scanTargets)
         {
             if (results.Count >= MaxShortcuts) break;
+            string dir = Environment.GetFolderPath(folder);
             if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
 
             foreach (var file in EnumerateShortcutFilesSafe(dir, recursive))
             {
                 if (results.Count >= MaxShortcuts) break;
-
-                var ext = Path.GetExtension(file).ToLowerInvariant();
-                if (ext != ".lnk" && ext != ".exe" && ext != ".url") continue;
+                if (Path.GetExtension(file).ToLowerInvariant() is not (".lnk" or ".exe" or ".url")) continue;
 
                 string displayName = GetDisplayName(file);
-                if (string.IsNullOrWhiteSpace(displayName)) continue;
-                if (displayName.Contains("uninstall", StringComparison.OrdinalIgnoreCase) ||
-                    displayName.Contains("卸载", StringComparison.OrdinalIgnoreCase) ||
-                    displayName.Contains("readme", StringComparison.OrdinalIgnoreCase) ||
-                    displayName.Contains("help", StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrWhiteSpace(displayName) ||
+                    IgnoredShortcutTokens.Any(t => displayName.Contains(t, StringComparison.OrdinalIgnoreCase)))
                     continue;
 
                 string fullPath;
                 try { fullPath = Path.GetFullPath(file); } catch { continue; }
-                if (!seenPaths.Add(fullPath)) continue;
-                if (!seenNames.Add(displayName)) continue;
+                if (!seenPaths.Add(fullPath) || !seenNames.Add(displayName)) continue;
 
-                string? iconUrl = IconExtractor.ExtractIconToCache(fullPath, iconsDir, 256);
                 results.Add(new ScannedShortcut
                 {
                     Name = displayName,
                     Path = fullPath,
                     Source = source,
-                    IconUrl = iconUrl ?? ""
+                    IconUrl = IconExtractor.ExtractIconToCache(fullPath, iconsDir, 256) ?? ""
                 });
             }
         }
 
-        return results.OrderBy(r => r.Source != "桌面" && r.Source != "公共桌面").ThenBy(r => r.Name).ToList();
+        return results.OrderBy(r => r.Source is not ("桌面" or "公共桌面")).ThenBy(r => r.Name).ToList();
     }
 
     private static IEnumerable<string> EnumerateShortcutFilesSafe(string rootDir, bool recursive)
@@ -139,39 +115,21 @@ public static class ShellHelper
         {
             string current = stack.Pop();
             IEnumerable<string> files;
-            try
-            {
-                files = Directory.EnumerateFiles(current, "*.*", SearchOption.TopDirectoryOnly);
-            }
-            catch
-            {
-                continue;
-            }
+            try { files = Directory.EnumerateFiles(current, "*.*", SearchOption.TopDirectoryOnly); }
+            catch { continue; }
 
-            foreach (var f in files)
-            {
-                yield return f;
-            }
-
+            foreach (var f in files) yield return f;
             if (!recursive) continue;
 
             IEnumerable<string> subDirs;
-            try
-            {
-                subDirs = Directory.EnumerateDirectories(current, "*", SearchOption.TopDirectoryOnly);
-            }
-            catch
-            {
-                continue;
-            }
+            try { subDirs = Directory.EnumerateDirectories(current, "*", SearchOption.TopDirectoryOnly); }
+            catch { continue; }
 
             foreach (var sub in subDirs)
             {
                 try
                 {
-                    var attr = File.GetAttributes(sub);
-                    if ((attr & FileAttributes.ReparsePoint) != 0) continue;
-                    stack.Push(sub);
+                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) == 0) stack.Push(sub);
                 }
                 catch { }
             }
