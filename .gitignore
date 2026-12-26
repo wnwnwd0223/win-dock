@@ -9,6 +9,8 @@ release/
 
 # Local user data & caches
 data/
+*.tsbuildinfo
+*.zip
 *.user
 *.suo
 .vs/
