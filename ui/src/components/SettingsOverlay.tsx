@@ -920,11 +920,11 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* Drawer animations (4 choices) + 1-click Preview button */}
+                {/* Folder & Drawer animations (Full 8-pack: 4 flagship folder animations + 4 classic drawer styles) */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <span className={`font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                      分组气泡抽屉展开动效
+                      文件夹展开动效（全家桶 8 款）
                     </span>
                     <button
                       type="button"
@@ -939,8 +939,65 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       <span>试看展开效果</span>
                     </button>
                   </div>
+
+                  {/* Flagship 4 Folder Animations */}
+                  <div
+                    className={`text-[10.5px] font-semibold mb-1.5 ${
+                      isLight ? 'text-sky-700/80' : 'text-sky-300/85'
+                    }`}
+                  >
+                    旗舰文件夹联动（4 款 · 展开后顶部也可一键切换对比）
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 mb-2.5">
+                    {DRAWER_ANIMATION_OPTIONS.filter((o) => o.category === 'folder').map((opt) => {
+                      const active = settings.drawerAnimation === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ drawerAnimation: opt.id })}
+                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
+                            active ? activeCard : subtleCard
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 font-semibold text-[12px]">
+                            <span>{opt.name}</span>
+                            {opt.badge && (
+                              <span
+                                className={`px-1.5 py-[0.5px] rounded-md text-[9.5px] font-bold ${
+                                  active
+                                    ? 'bg-sky-500 text-white'
+                                    : isLight
+                                      ? 'bg-sky-500/15 text-sky-700'
+                                      : 'bg-sky-400/20 text-sky-300'
+                                }`}
+                              >
+                                {opt.badge}
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className={`text-[10px] mt-0.5 leading-snug ${
+                              isLight ? 'text-slate-600' : 'text-white/60'
+                            }`}
+                          >
+                            {opt.desc}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* Classic 4 Bubble Drawer Animations */}
+                  <div
+                    className={`text-[10.5px] font-semibold mb-1.5 ${
+                      isLight ? 'text-slate-500' : 'text-white/50'
+                    }`}
+                  >
+                    经典气泡抽屉（4 款）
+                  </div>
                   <div className="grid grid-cols-2 gap-2">
-                    {DRAWER_ANIMATION_OPTIONS.map((opt) => {
+                    {DRAWER_ANIMATION_OPTIONS.filter((o) => o.category === 'classic').map((opt) => {
                       const active = settings.drawerAnimation === opt.id
                       return (
                         <button

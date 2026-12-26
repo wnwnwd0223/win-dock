@@ -106,6 +106,13 @@ export default function App() {
   const menuRef = useRef<HTMLDivElement | null>(null)
   const renameRef = useRef<HTMLDivElement | null>(null)
   const groupCenterMap = useRef<Map<string, () => number>>(new Map())
+  const replayTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (replayTimerRef.current) window.clearTimeout(replayTimerRef.current)
+    }
+  }, [])
 
   const showToast = useCallback((message: string) => {
     setToastText(message)
@@ -440,6 +447,7 @@ export default function App() {
     config?.items.length,
     config?.settings.iconSize,
     config?.settings.bottomMargin,
+    config?.settings.drawerAnimation,
   ])
 
   const handleLaunch = useCallback(
@@ -454,6 +462,10 @@ export default function App() {
 
   const handleDockItemClick = useCallback(
     async (entry: DockEntry, restingCenterX: number) => {
+      if (replayTimerRef.current) {
+        window.clearTimeout(replayTimerRef.current)
+        replayTimerRef.current = null
+      }
       const st = latestStateRef.current
       setContextMenu(null)
       setRenameModal(null)
@@ -1027,8 +1039,29 @@ export default function App() {
               addMenuRef={addMenuRef}
               layoutKey={glassLayoutKey}
               onSyncRects={schedulePushRects}
-              onClose={() => setActiveGroupId(null)}
+              onClose={() => {
+                if (replayTimerRef.current) {
+                  window.clearTimeout(replayTimerRef.current)
+                  replayTimerRef.current = null
+                }
+                setActiveGroupId(null)
+              }}
               onLaunchApp={(app) => handleLaunch(app.name, app.path)}
+              onSelectDrawerAnimation={(anim, replay) => {
+                handleUpdateSettings({ drawerAnimation: anim })
+                if (replay) {
+                  const gid = latestStateRef.current.activeGroupId
+                  if (gid) {
+                    if (replayTimerRef.current) window.clearTimeout(replayTimerRef.current)
+                    setActiveGroupId(null)
+                    replayTimerRef.current = window.setTimeout(() => {
+                      replayTimerRef.current = null
+                      updateAnchorForGroup(gid)
+                      setActiveGroupId(gid)
+                    }, 240)
+                  }
+                }
+              }}
               onRenameGroup={(groupId, newName) => {
                 persistConfig((prev) => ({
                   ...prev,
@@ -1267,6 +1300,7 @@ export default function App() {
           cornerStyle={settings.cornerStyle}
           baseIconSize={settings.iconSize}
           hoverEffect={settings.hoverEffect}
+          drawerAnimation={settings.drawerAnimation}
           motionFeel={settings.motionFeel}
           showReflection={settings.showReflection}
           showTooltips={settings.showTooltips}

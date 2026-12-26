@@ -87,7 +87,7 @@ public class DockSettings
     public string HoverEffect { get; set; } = "macos-wave";
 
     /// <summary>
-    /// "liquid-pop" | "smooth-slide" | "blur-bloom" | "snappy-fade"
+    /// "ios-morph" | "flap-flyout" | "macos-fan" | "genie-funnel" | "liquid-pop" | "smooth-slide" | "blur-bloom" | "snappy-fade"
     /// </summary>
     [JsonPropertyName("drawerAnimation")]
     public string DrawerAnimation { get; set; } = "liquid-pop";

@@ -24,6 +24,10 @@ export type HoverEffect =
   | 'minimal-scale'
 
 export type DrawerAnimation =
+  | 'ios-morph'
+  | 'flap-flyout'
+  | 'macos-fan'
+  | 'genie-funnel'
   | 'liquid-pop'
   | 'smooth-slide'
   | 'blur-bloom'

@@ -23,6 +23,7 @@ import type {
   CornerStyle,
   DockEntry,
   DockStyle,
+  DrawerAnimation,
   GlassMaterial,
   GroupColor,
   HoverEffect,
@@ -76,6 +77,7 @@ interface DockBarProps {
   cornerStyle: CornerStyle
   baseIconSize: number
   hoverEffect: HoverEffect
+  drawerAnimation: DrawerAnimation
   motionFeel: MotionFeel
   showReflection: boolean
   showTooltips: boolean
@@ -101,6 +103,7 @@ interface SortableDockItemProps {
   baseSize: number
   waveIntensity: number
   hoverEffect: HoverEffect
+  drawerAnimation: DrawerAnimation
   motionFeel: MotionFeel
   showReflection: boolean
   isSortingDock: boolean
@@ -123,6 +126,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     baseSize,
     waveIntensity,
     hoverEffect,
+    drawerAnimation,
     motionFeel,
     showReflection,
     isSortingDock,
@@ -364,6 +368,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
             color={entry.groupColor}
             childrenItems={entry.children}
             isOpen={isActive}
+            drawerAnimation={drawerAnimation}
           />
         )
       }
@@ -641,6 +646,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     cornerStyle,
     baseIconSize,
     hoverEffect,
+    drawerAnimation,
     motionFeel,
     showReflection,
     showTooltips,
@@ -906,6 +912,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
                     baseSize={baseIconSize}
                     waveIntensity={waveIntensity}
                     hoverEffect={hoverEffect}
+                    drawerAnimation={drawerAnimation}
                     motionFeel={motionFeel}
                     showReflection={showReflection}
                     isSortingDock={isSortingDock}

@@ -302,15 +302,80 @@ export const HOVER_EFFECT_OPTIONS: HoverEffectMeta[] = [
 export interface DrawerAnimationMeta {
   id: DrawerAnimation
   name: string
+  shortName: string
   desc: string
+  category: 'folder' | 'classic'
+  badge?: string
 }
 
 export const DRAWER_ANIMATION_OPTIONS: DrawerAnimationMeta[] = [
-  { id: 'liquid-pop', name: '液态涌出', desc: '从分组图标位置弹性生长' },
-  { id: 'smooth-slide', name: '波浪滑升', desc: '平滑上滑 · 图标依次浮现' },
-  { id: 'blur-bloom', name: '柔焦绽放', desc: '柔光景深淡入，极富层次' },
-  { id: 'snappy-fade', name: '极速闪现', desc: '零拖泥带水，极致效率' },
+  // === 旗舰文件夹展开全家桶（4 款） ===
+  {
+    id: 'ios-morph',
+    name: 'iOS 液态变身',
+    shortName: 'iOS 变身',
+    desc: '文件夹无缝放大成液态玻璃面板，收起缩回图标',
+    category: 'folder',
+    badge: '新',
+  },
+  {
+    id: 'flap-flyout',
+    name: '3D 翻盖吐卡',
+    shortName: '3D 翻盖',
+    desc: '前盖 3D 掀开吐出卡片 · 图标从开口放射落位',
+    category: 'folder',
+    badge: '新',
+  },
+  {
+    id: 'macos-fan',
+    name: 'macOS 弧形折扇',
+    shortName: '弧形折扇',
+    desc: '经典 Stacks 弧线扇形甩出 · 支持一键切网格',
+    category: 'folder',
+    badge: '新',
+  },
+  {
+    id: 'genie-funnel',
+    name: '神灯漏斗涌出',
+    shortName: '神灯漏斗',
+    desc: '从文件夹窄口透视吹胀展开 · 关闭漏斗吸回',
+    category: 'folder',
+    badge: '新',
+  },
+  // === 经典气泡抽屉动效（4 款） ===
+  {
+    id: 'liquid-pop',
+    name: '液态涌出',
+    shortName: '液态涌出',
+    desc: '从分组图标位置弹性生长',
+    category: 'classic',
+  },
+  {
+    id: 'smooth-slide',
+    name: '波浪滑升',
+    shortName: '波浪滑升',
+    desc: '平滑上滑 · 图标依次浮现',
+    category: 'classic',
+  },
+  {
+    id: 'blur-bloom',
+    name: '柔焦绽放',
+    shortName: '柔焦绽放',
+    desc: '柔光景深淡入，极富层次',
+    category: 'classic',
+  },
+  {
+    id: 'snappy-fade',
+    name: '极速闪现',
+    shortName: '极速闪现',
+    desc: '零拖泥带水，极致效率',
+    category: 'classic',
+  },
 ]
+
+export function getDrawerAnimationMeta(id: DrawerAnimation): DrawerAnimationMeta {
+  return DRAWER_ANIMATION_OPTIONS.find((d) => d.id === id) ?? DRAWER_ANIMATION_OPTIONS[0]
+}
 
 export interface MotionFeelMeta {
   id: MotionFeel
