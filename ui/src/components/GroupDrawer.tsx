@@ -12,9 +12,9 @@ import { AppWindow, Check, RotateCcw } from 'lucide-react'
 import type { DockAppItem, DockEntry, DrawerAnimation, FolderIconAnimation, GroupColor } from '../types/dock'
 import {
   DRAWER_ANIMATION_OPTIONS, FOLDER_ICON_ANIMATION_OPTIONS, type ActiveDrawerAnimation,
-  getCornerRadiusClass, getPointerStyle, normalizeDrawerAnimation,
+  getCornerRadiusClass, normalizeDrawerAnimation,
 } from '../theme/designTokens'
-import { LiquidGlassSurface, getLatestDecodedBackdropInfo } from './LiquidGlassSurface'
+import { LiquidGlassSurface, getLatestDecodedBackdropInfo, getTintStops } from './LiquidGlassSurface'
 import { GROUP_COLOR_MAP } from './GroupFolderIcon'
 import { FolderFanStack } from './FolderFanStack'
 import {
@@ -142,7 +142,6 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
   const configuredAnim = normalizeDrawerAnimation(drawerAnimation)
   const activeAnim: ActiveDrawerAnimation = degraded ? 'gsap-snappy' : configuredAnim
   const roundedClass = getCornerRadiusClass(glass.cornerStyle, 'drawer')
-  const pointerStyle = getPointerStyle(glass.material, glass.resolvedMode, glass.glassOpacity)
   const groupPalette = GROUP_COLOR_MAP[(group.groupColor as GroupColor) in GROUP_COLOR_MAP ? (group.groupColor as GroupColor) : 'amber']
 
   const estWidth = apps.length <= 5 ? Math.min(window.innerWidth * 0.92, 620)
@@ -178,7 +177,33 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
     setGenieShadowReady(!isGenieMode); setEditing(false); setAnimPopover(null); setFanForceGrid(false)
   }, [group.id, activeAnim, isGenieMode])
   useEffect(() => { setDraftName(group.name) }, [group.name])
-  useEffect(() => { if (editing) { inputRef.current?.focus(); inputRef.current?.select() } }, [editing])
+
+  const commitRenameRef = useRef<() => void>(() => {})
+  const commitRename = () => {
+    const trimmed = draftName.trim()
+    if (trimmed && trimmed !== group.name) onRenameGroup(group.id, trimmed)
+    else setDraftName(group.name)
+    setEditing(false)
+  }
+  commitRenameRef.current = commitRename
+
+  // Focus input on next paint & commit ONLY on pointerdown outside editWrapRef (avoids WebView2 onBlur closing on dblclick/color pick)
+  useEffect(() => {
+    if (!editing) return
+    let armed = false
+    const raf = requestAnimationFrame(() => {
+      inputRef.current?.focus()
+      inputRef.current?.select()
+      armed = true
+    })
+    const onOutsideDown = (e: PointerEvent) => {
+      if (!armed) return
+      if (editWrapRef.current?.contains(e.target as Node)) return
+      commitRenameRef.current()
+    }
+    window.addEventListener('pointerdown', onOutsideDown, true)
+    return () => { cancelAnimationFrame(raf); window.removeEventListener('pointerdown', onOutsideDown, true) }
+  }, [editing])
 
   useEffect(() => {
     if (!animPopover) return
@@ -200,13 +225,6 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const handleDragEnd = ({ active, over }: DragEndEvent) => {
     if (over && active.id !== over.id) onReorderApps(group.id, String(active.id), String(over.id))
-  }
-
-  const commitRename = () => {
-    const trimmed = draftName.trim()
-    if (trimmed && trimmed !== group.name) onRenameGroup(group.id, trimmed)
-    else setDraftName(group.name)
-    setEditing(false)
   }
 
   const openAnimPopoverAt = (btn: HTMLElement) => {
@@ -277,117 +295,80 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
     let unfreezeTimer: number | null = null
     setIsAnimating(true); setGenieShadowReady(false); setGenieBackdropFrozen(true)
 
-    const drawSvgToCanvas = (ctx: CanvasRenderingContext2D, svg: SVGSVGElement, wrapRect: DOMRect) => {
+    const drawSimpleSvg = (ctx: CanvasRenderingContext2D, svg: SVGSVGElement, wrapRect: DOMRect) => {
       const sr = svg.getBoundingClientRect()
       if (sr.width < 1 || sr.height < 1) return
       const vb = svg.viewBox?.baseVal
-      const vbW = vb && vb.width > 0 ? vb.width : sr.width
-      const vbH = vb && vb.height > 0 ? vb.height : sr.height
-      const vbX = vb ? vb.x : 0
-      const vbY = vb ? vb.y : 0
+      const vbW = vb?.width > 0 ? vb.width : sr.width, vbH = vb?.height > 0 ? vb.height : sr.height
       const cs = window.getComputedStyle(svg)
       const rootColor = cs.color || (isLight ? '#1e293b' : '#ffffff')
-      const rootStroke = svg.getAttribute('stroke')
-      const rootFill = svg.getAttribute('fill')
+      const rootStroke = svg.getAttribute('stroke'), rootFill = svg.getAttribute('fill')
       const rootSw = parseFloat(svg.getAttribute('stroke-width') || cs.strokeWidth || '2') || 2
-      const opacity = parseFloat(cs.opacity || '1')
-
-      ctx.save()
-      if (Number.isFinite(opacity)) ctx.globalAlpha *= opacity
-      ctx.translate(sr.left - wrapRect.left, sr.top - wrapRect.top)
-      ctx.scale(sr.width / vbW, sr.height / vbH)
-      if (vbX || vbY) ctx.translate(-vbX, -vbY)
-      ctx.lineCap = (svg.getAttribute('stroke-linecap') as CanvasLineCap) || 'round'
-      ctx.lineJoin = (svg.getAttribute('stroke-linejoin') as CanvasLineJoin) || 'round'
-
-      const resolvePaint = (attr: string | null, fallback: string | null) => {
-        const v = attr ?? fallback
-        if (!v || v === 'none' || v === 'transparent') return null
-        return v === 'currentColor' ? rootColor : v
+      const resolvePaint = (attr: string | null, fb: string | null) => {
+        const v = attr ?? fb
+        return !v || v === 'none' || v === 'transparent' ? null : v === 'currentColor' ? rootColor : v
       }
 
-      svg.querySelectorAll<SVGElement>('path,circle,rect,line,polyline,polygon,ellipse').forEach((node) => {
-        const tag = node.tagName.toLowerCase()
-        const path = new Path2D()
-        const num = (k: string, d = 0) => parseFloat(node.getAttribute(k) || '') || d
-        if (tag === 'path') {
-          const d = node.getAttribute('d')
-          if (!d) return
-          path.addPath(new Path2D(d))
-        } else if (tag === 'circle') {
-          path.arc(num('cx'), num('cy'), num('r'), 0, Math.PI * 2)
-        } else if (tag === 'ellipse') {
-          path.ellipse(num('cx'), num('cy'), num('rx'), num('ry'), 0, 0, Math.PI * 2)
-        } else if (tag === 'rect') {
-          const rx = num('rx') || num('ry')
-          path.roundRect(num('x'), num('y'), num('width'), num('height'), rx)
-        } else if (tag === 'line') {
-          path.moveTo(num('x1'), num('y1')); path.lineTo(num('x2'), num('y2'))
-        } else if (tag === 'polyline' || tag === 'polygon') {
+      ctx.save()
+      ctx.translate(sr.left - wrapRect.left, sr.top - wrapRect.top)
+      ctx.scale(sr.width / vbW, sr.height / vbH)
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round'
+      svg.querySelectorAll<SVGElement>('path,rect,polyline,polygon').forEach((node) => {
+        const tag = node.tagName.toLowerCase(), path = new Path2D()
+        const num = (k: string) => parseFloat(node.getAttribute(k) || '') || 0
+        if (tag === 'path') { const d = node.getAttribute('d'); if (d) path.addPath(new Path2D(d)) }
+        else if (tag === 'rect') path.roundRect(num('x'), num('y'), num('width'), num('height'), num('rx') || num('ry'))
+        else {
           const pts = (node.getAttribute('points') || '').trim().split(/[\s,]+/).map(Number)
-          for (let i = 0; i + 1 < pts.length; i += 2) {
-            if (i === 0) path.moveTo(pts[i], pts[i + 1])
-            else path.lineTo(pts[i], pts[i + 1])
-          }
+          for (let i = 0; i + 1 < pts.length; i += 2) i === 0 ? path.moveTo(pts[i], pts[i + 1]) : path.lineTo(pts[i], pts[i + 1])
           if (tag === 'polygon') path.closePath()
         }
-
-        const fillPaint = resolvePaint(node.getAttribute('fill'), rootFill)
-        const strokePaint = resolvePaint(node.getAttribute('stroke'), rootStroke)
-        if (fillPaint) { ctx.fillStyle = fillPaint; ctx.fill(path) }
-        if (strokePaint) {
-          ctx.strokeStyle = strokePaint
-          ctx.lineWidth = parseFloat(node.getAttribute('stroke-width') || '') || rootSw
-          ctx.stroke(path)
-        }
+        const f = resolvePaint(node.getAttribute('fill'), rootFill), s = resolvePaint(node.getAttribute('stroke'), rootStroke)
+        if (f) { ctx.fillStyle = f; ctx.fill(path) }
+        if (s) { ctx.strokeStyle = s; ctx.lineWidth = parseFloat(node.getAttribute('stroke-width') || '') || rootSw; ctx.stroke(path) }
       })
       ctx.restore()
     }
 
-    const drawBoxStyle = (ctx: CanvasRenderingContext2D, el: HTMLElement, wrapRect: DOMRect) => {
-      const r = el.getBoundingClientRect()
-      if (r.width < 2 || r.height < 2) return null
-      const bx = r.left - wrapRect.left, by = r.top - wrapRect.top
-      const cs = window.getComputedStyle(el)
-      const rad = Math.min(r.width / 2, r.height / 2, parseFloat(cs.borderRadius) || 0)
-      ctx.save()
-      ctx.beginPath(); ctx.roundRect(bx, by, r.width, r.height, rad)
-      if (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {
-        ctx.fillStyle = cs.backgroundColor; ctx.fill()
-      }
-      const bw = parseFloat(cs.borderTopWidth) || 0
-      if (bw > 0.2 && cs.borderTopStyle !== 'none' && cs.borderTopColor && cs.borderTopColor !== 'rgba(0, 0, 0, 0)' && cs.borderTopColor !== 'transparent') {
-        ctx.strokeStyle = cs.borderTopColor; ctx.lineWidth = bw
-        if (cs.borderTopStyle === 'dashed') ctx.setLineDash([4, 3])
-        ctx.stroke(); ctx.setLineDash([])
-      }
-      ctx.restore()
-      return { r, bx, by, cs }
-    }
+    // Draws text using browser-computed Range line rects so line breaks, vertical baseline, fontFamily & letterSpacing match DOM ±0.2px
+    const drawDomText = (ctx: CanvasRenderingContext2D, el: HTMLElement, wrapRect: DOMRect, needsLegibility: boolean) => {
+      const textNode = Array.from(el.childNodes).find((n) => n.nodeType === Node.TEXT_NODE && (n.textContent?.trim().length ?? 0) > 0)
+      if (!textNode?.textContent) return
+      const raw = textNode.textContent, elRect = el.getBoundingClientRect(), cs = window.getComputedStyle(el)
+      if (elRect.width < 2 || elRect.height < 2) return
 
-    const drawWrappedLines = (
-      ctx: CanvasRenderingContext2D, text: string, cx: number, topY: number, maxW: number, lineH: number, maxLines: number
-    ) => {
-      const lines: string[] = []
-      let cur = ''
-      for (const ch of text) {
-        if (ch === '\n') { lines.push(cur); cur = ''; continue }
-        const next = cur + ch
-        if (cur && ctx.measureText(next).width > maxW) {
-          lines.push(cur)
-          cur = ch
-          if (lines.length >= maxLines) break
-        } else {
-          cur = next
-        }
+      const lines: { text: string; left: number; top: number; bottom: number }[] = []
+      const range = document.createRange()
+      for (let i = 0; i < raw.length; i++) {
+        range.setStart(textNode, i); range.setEnd(textNode, i + 1)
+        const r = range.getBoundingClientRect()
+        if (r.width <= 0 && r.height <= 0) continue
+        if (r.top >= elRect.bottom - 1 || r.left >= elRect.right + 1) break
+        const prev = lines[lines.length - 1]
+        if (prev && Math.abs(r.top - prev.top) < 4) { prev.text += raw[i]; prev.bottom = Math.max(prev.bottom, r.bottom) }
+        else lines.push({ text: raw[i], left: r.left, top: r.top, bottom: r.bottom })
       }
-      if (cur && lines.length < maxLines) lines.push(cur)
-      if (lines.length === maxLines && text.length > lines.join('').length) {
-        let last = lines[maxLines - 1]
-        while (last.length > 1 && ctx.measureText(`${last}…`).width > maxW) last = last.slice(0, -1)
-        lines[maxLines - 1] = `${last}…`
+      if (lines.length === 0) return
+      const shown = lines.reduce((s, l) => s + l.text.length, 0)
+      if (shown < raw.trimEnd().length) {
+        const last = lines[lines.length - 1]
+        if (!last.text.endsWith('…')) last.text = `${last.text.trimEnd().slice(0, -1)}…`
       }
-      lines.forEach((line, idx) => ctx.fillText(line, cx, topY + idx * lineH))
+
+      ctx.save()
+      ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+      ctx.fillStyle = cs.color
+      if ('letterSpacing' in ctx && cs.letterSpacing && cs.letterSpacing !== 'normal') {
+        (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = cs.letterSpacing
+      }
+      if (needsLegibility) {
+        ctx.shadowColor = isLight ? 'rgba(255,255,255,0.85)' : 'rgba(0,0,0,0.75)'
+        ctx.shadowBlur = isLight ? 4 : 5
+        ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 1
+      }
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle'
+      lines.forEach((line) => ctx.fillText(line.text.trimEnd(), line.left - wrapRect.left, (line.top + line.bottom) / 2 - wrapRect.top))
+      ctx.restore()
     }
 
     const captureDrawerFast = async (targetEl: HTMLElement): Promise<HTMLCanvasElement> => {
@@ -399,8 +380,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
       const pendingImgs = Array.from(cardEl.querySelectorAll<HTMLImageElement>('img')).filter((img) => {
         if (img.complete && img.naturalWidth > 0) return false
         const ir = img.getBoundingClientRect()
-        if (ir.width < 1 || ir.height < 1) return false
-        return !scrollRect || (ir.bottom > scrollRect.top && ir.top < scrollRect.bottom)
+        return ir.width >= 1 && ir.height >= 1 && (!scrollRect || (ir.bottom > scrollRect.top && ir.top < scrollRect.bottom))
       })
       if (pendingImgs.length > 0) {
         await Promise.race([
@@ -409,8 +389,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         ])
       }
 
-      const wrapRect = targetEl.getBoundingClientRect()
-      const cardRect = cardEl.getBoundingClientRect()
+      const wrapRect = targetEl.getBoundingClientRect(), cardRect = cardEl.getBoundingClientRect()
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const w = Math.max(16, Math.round(wrapRect.width)), h = Math.max(16, Math.round(wrapRect.height))
       const cardW = Math.max(16, Math.round(cardRect.width)), cardH = Math.max(16, Math.round(cardRect.height))
@@ -422,13 +401,6 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
       const ctx = canvas.getContext('2d')
       if (!ctx) return canvas
       ctx.scale(dpr, dpr)
-
-      const applyTextShadow = () => {
-        if (!needsLegibility) { ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0; return }
-        ctx.shadowColor = isLight ? 'rgba(255,255,255,0.85)' : 'rgba(0,0,0,0.75)'
-        ctx.shadowBlur = isLight ? 3 : 4
-        ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 1
-      }
 
       ctx.save()
       ctx.beginPath(); ctx.roundRect(0, 0, cardW, cardH, radius); ctx.clip()
@@ -444,72 +416,75 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
             ctx.filter = `blur(${Math.max(0, Math.min(42, Math.round(glass.blurStrength)))}px) saturate(${Math.max(80, Math.min(280, Math.round(glass.saturationBoost)))}%)`
           }
           ctx.drawImage(surfCanvas, sr.left - wrapRect.left, sr.top - wrapRect.top, sr.width, sr.height)
-          ctx.filter = 'none'
-          usedSurf = true
+          ctx.filter = 'none'; usedSurf = true
+        }
+      }
+      if (!usedSurf) {
+        const { img: liveImg, src, captureRect } = getLatestDecodedBackdropInfo()
+        if (liveImg?.complete && liveImg.naturalWidth > 0 && glass.viewport) {
+          const bleed = Math.max(36, Math.round(glass.blurStrength) + 24)
+          const crop = computeBackdropCrop({ left: wrapRect.left, top: wrapRect.top, width: cardW, height: cardH }, bleed, liveImg.naturalWidth, liveImg.naturalHeight, glass.viewport, glass.backdropMode, src, captureRect)
+          if (crop && crop.csw > 1 && crop.csh > 1) {
+            ctx.filter = `blur(${Math.max(0, Math.min(42, Math.round(glass.blurStrength)))}px) saturate(${Math.max(80, Math.min(280, Math.round(glass.saturationBoost)))}%)`
+            ctx.drawImage(liveImg, crop.csx, crop.csy, crop.csw, crop.csh, crop.dx - bleed, crop.dy - bleed, crop.dw, crop.dh)
+            ctx.filter = 'none'
+          }
         }
       }
 
-      const { img: liveImg, src, captureRect } = getLatestDecodedBackdropInfo()
-      if (!usedSurf && liveImg?.complete && liveImg.naturalWidth > 0 && glass.viewport) {
-        const bleed = Math.max(36, Math.round(glass.blurStrength) + 24)
-        const crop = computeBackdropCrop({ left: wrapRect.left, top: wrapRect.top, width: cardW, height: cardH }, bleed, liveImg.naturalWidth, liveImg.naturalHeight, glass.viewport, glass.backdropMode, src, captureRect)
-        if (crop && crop.csw > 1 && crop.csh > 1) {
-          ctx.filter = `blur(${Math.max(0, Math.min(42, Math.round(glass.blurStrength)))}px) saturate(${Math.max(80, Math.min(280, Math.round(glass.saturationBoost)))}%)`
-          ctx.drawImage(liveImg, crop.csx, crop.csy, crop.csw, crop.csh, crop.dx - bleed, crop.dy - bleed, crop.dw, crop.dh)
-          ctx.filter = 'none'
-        }
-      }
-
-      // 2) Light-mode overlay + tint gradient + top radial accent wash
+      // 2) Light-mode overlay + shared tint gradient
       if (isLight) {
         ctx.save()
         ctx.fillStyle = 'rgba(0, 0, 0, 0.2)'; ctx.fillRect(0, 0, cardW, cardH)
         ctx.globalCompositeOperation = 'overlay'; ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, cardW, cardH)
         ctx.restore()
       }
-
       if (glass.glassOpacity > 0.01) {
-        const a = Math.max(0.01, Math.min(0.96, glass.glassOpacity))
-        if (glass.material === 'frosted-acrylic' || glass.material === 'mica-silk') {
-          const isAcr = glass.material === 'frosted-acrylic'
-          const g = isAcr ? ctx.createLinearGradient(0, 0, 0, cardH) : ctx.createLinearGradient(0, 0, cardW * 0.26, cardH)
-          g.addColorStop(0, isLight ? (isAcr ? `rgba(248,250,252,${a})` : `rgba(246,249,255,${a})`) : (isAcr ? `rgba(30,33,40,${a})` : `rgba(28,33,46,${a})`))
-          g.addColorStop(1, isLight ? (isAcr ? `rgba(235,240,248,${Math.min(0.96, a * 1.04)})` : `rgba(236,241,252,${a * 0.95})`) : (isAcr ? `rgba(19,21,26,${Math.min(0.96, a * 1.06)})` : `rgba(20,23,33,${Math.min(0.96, a * 1.04)})`))
-          ctx.fillStyle = g
-        } else ctx.fillStyle = isLight ? `rgba(255,255,255,${a})` : `rgba(15,23,42,${a})`
+        const [c0, c1] = getTintStops(glass.material, isLight, glass.glassOpacity)
+        if (c0 === c1) ctx.fillStyle = c0
+        else {
+          const g = glass.material === 'frosted-acrylic' ? ctx.createLinearGradient(0, 0, 0, cardH) : ctx.createLinearGradient(0, 0, cardW * 0.26, cardH)
+          g.addColorStop(0, c0); g.addColorStop(1, c1); ctx.fillStyle = g
+        }
         ctx.fillRect(0, 0, cardW, cardH)
       }
 
+      // 3) Exact CSS 135deg 1.5px inner specular rim (drawn INSIDE opaque clip with evenodd ring -> immune to alpha^2 darkening)
+      const specFactor = Math.max(0, Math.min(1.5, glass.specularIntensity / 100))
       ctx.save()
-      ctx.globalAlpha = 0.45
-      const wash = ctx.createRadialGradient(cardW * 0.16, 0, 2, cardW * 0.16, 0, Math.max(120, cardW * 0.42))
-      wash.addColorStop(0, groupPalette.glow); wash.addColorStop(1, 'rgba(0,0,0,0)')
-      ctx.fillStyle = wash; ctx.fillRect(0, 0, cardW, 56)
+      ctx.globalAlpha = Math.max(0.55, Math.min(1, 0.72 + specFactor * 0.25))
+      const rim = ctx.createLinearGradient((cardW - cardH) / 4, (cardH - cardW) / 4, (3 * cardW + cardH) / 4, (3 * cardH + cardW) / 4)
+      rim.addColorStop(0, 'rgba(255,255,255,0.52)'); rim.addColorStop(0.4, 'rgba(255,255,255,0.16)')
+      rim.addColorStop(0.75, 'rgba(255,255,255,0.34)'); rim.addColorStop(1, 'rgba(255,255,255,0.62)')
+      const ring = new Path2D()
+      ring.roundRect(0, 0, cardW, cardH, radius)
+      ring.roundRect(1.5, 1.5, Math.max(1, cardW - 3), Math.max(1, cardH - 3), Math.max(0, radius - 1.5))
+      ctx.fillStyle = rim; ctx.fill(ring, 'evenodd')
       ctx.restore()
 
-      // 3) Header dot & group name
+      // 4) Exact CSS elliptical top radial glow wash: radial-gradient(60% 100% at 16% 0%, glow 0%, transparent 100%)
+      ctx.save()
+      ctx.beginPath(); ctx.roundRect(0, 0, cardW, 56, radius); ctx.clip()
+      ctx.globalAlpha = 0.45
+      ctx.translate(cardW * 0.16, 0); ctx.scale(cardW * 0.6, 56)
+      const wash = ctx.createRadialGradient(0, 0, 0, 0, 0, 1)
+      wash.addColorStop(0, groupPalette.glow); wash.addColorStop(1, 'rgba(0,0,0,0)')
+      ctx.fillStyle = wash; ctx.fillRect(-2, -1, 4, 2)
+      ctx.restore()
+
+      // 5) Header dot & group name
       const dotEl = cardEl.querySelector<HTMLElement>('[data-genie-dot="1"]')
       const headingEl = cardEl.querySelector<HTMLElement>('h2')
       if (dotEl) {
         const dr = dotEl.getBoundingClientRect()
         ctx.save()
-        ctx.fillStyle = groupPalette.dot
-        ctx.shadowColor = groupPalette.glow; ctx.shadowBlur = 8
+        ctx.fillStyle = groupPalette.dot; ctx.shadowColor = groupPalette.glow; ctx.shadowBlur = 8
         ctx.beginPath(); ctx.arc(dr.left - wrapRect.left + dr.width / 2, dr.top - wrapRect.top + dr.height / 2, dr.width / 2, 0, Math.PI * 2); ctx.fill()
         ctx.restore()
       }
-      if (headingEl) {
-        const hr = headingEl.getBoundingClientRect(), hcs = window.getComputedStyle(headingEl)
-        ctx.save()
-        ctx.font = `${hcs.fontWeight || '600'} ${hcs.fontSize || '14px'} "Segoe UI Variable", "Microsoft YaHei UI", sans-serif`
-        ctx.fillStyle = hcs.color || (isLight ? 'rgba(30,41,59,0.95)' : 'rgba(255,255,255,0.95)')
-        applyTextShadow()
-        ctx.textAlign = 'left'; ctx.textBaseline = 'middle'
-        ctx.fillText(headingEl.textContent || group.name, hr.left - wrapRect.left, hr.top - wrapRect.top + hr.height / 2, hr.width + 2)
-        ctx.restore()
-      }
+      if (headingEl) drawDomText(ctx, headingEl, wrapRect, needsLegibility)
 
-      // 4) Scrollable app grid (clipped to scroll container so overflow never leaks)
+      // 6) Scrollable app grid (clipped to scroll container so overflow never leaks)
       ctx.save()
       if (scrollRect) {
         ctx.beginPath()
@@ -530,60 +505,27 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         } else {
           const fb = tile.querySelector<HTMLElement>('[data-genie-fallback="1"]')
           if (fb) {
-            drawBoxStyle(ctx, fb, wrapRect)
+            const fr = fb.getBoundingClientRect(), fcs = window.getComputedStyle(fb)
+            ctx.save()
+            ctx.beginPath(); ctx.roundRect(fr.left - wrapRect.left, fr.top - wrapRect.top, fr.width, fr.height, parseFloat(fcs.borderRadius) || 12)
+            ctx.fillStyle = fcs.backgroundColor; ctx.fill()
+            ctx.strokeStyle = fcs.borderTopColor; ctx.lineWidth = parseFloat(fcs.borderTopWidth) || 1; ctx.stroke()
+            ctx.restore()
             const fSvg = fb.querySelector<SVGSVGElement>('svg')
-            if (fSvg) drawSvgToCanvas(ctx, fSvg, wrapRect)
+            if (fSvg) drawSimpleSvg(ctx, fSvg, wrapRect)
           }
         }
         const label = tile.querySelector<HTMLElement>('span')
-        if (label?.textContent) {
-          const lr = label.getBoundingClientRect(), lcs = window.getComputedStyle(label)
-          const lineH = parseFloat(lcs.lineHeight) || 15
-          ctx.save()
-          ctx.font = `${lcs.fontWeight || '500'} ${lcs.fontSize || '11.5px'} "Segoe UI Variable", "Microsoft YaHei UI", sans-serif`
-          ctx.fillStyle = lcs.color || (isLight ? 'rgba(30,41,59,0.92)' : 'rgba(255,255,255,0.92)')
-          applyTextShadow()
-          ctx.textAlign = 'center'; ctx.textBaseline = 'top'
-          drawWrappedLines(ctx, label.textContent.trim(), lr.left - wrapRect.left + lr.width / 2, lr.top - wrapRect.top + 1, Math.max(24, lr.width - 2), lineH, 2)
-          ctx.restore()
-        }
+        if (label) drawDomText(ctx, label, wrapRect, needsLegibility)
       })
 
-      if (scrollEl) {
-        scrollEl.querySelectorAll<HTMLElement>('[data-genie-hint="1"]').forEach((hint) => {
-          const hr = hint.getBoundingClientRect(), hcs = window.getComputedStyle(hint)
-          const txt = (hint.textContent || '').trim()
-          if (!txt || hr.width < 4) return
-          ctx.save()
-          ctx.font = `${hcs.fontWeight || '400'} ${hcs.fontSize || '12px'} "Segoe UI Variable", "Microsoft YaHei UI", sans-serif`
-          ctx.fillStyle = hcs.color
-          ctx.textAlign = 'left'; ctx.textBaseline = 'middle'
-          ctx.fillText(txt, hr.left - wrapRect.left, hr.top - wrapRect.top + hr.height / 2, hr.width + 4)
-          ctx.restore()
-        })
-      }
+      scrollEl?.querySelectorAll<HTMLElement>('[data-genie-hint="1"]').forEach((hint) => drawDomText(ctx, hint, wrapRect, needsLegibility))
       ctx.restore()
       ctx.restore() // end rounded card clip
 
-      // 5) Specular 1.5px rim border (identical to LiquidGlassSurface directBlurCanvas rim)
-      const specFactor = Math.max(0, Math.min(1.5, glass.specularIntensity / 100))
-      ctx.save()
-      ctx.globalAlpha = Math.max(0.55, Math.min(1, 0.72 + specFactor * 0.25))
-      ctx.beginPath(); ctx.roundRect(0.75, 0.75, cardW - 1.5, cardH - 1.5, Math.max(1, radius - 0.75))
-      const rim = ctx.createLinearGradient(0, 0, cardW, cardH)
-      rim.addColorStop(0, 'rgba(255,255,255,0.52)'); rim.addColorStop(0.4, 'rgba(255,255,255,0.16)')
-      rim.addColorStop(0.75, 'rgba(255,255,255,0.34)'); rim.addColorStop(1, 'rgba(255,255,255,0.62)')
-      ctx.strokeStyle = rim; ctx.lineWidth = 1.5; ctx.stroke()
-      ctx.restore()
-
-      // 6) Pointer arrow with exact fill + edgeStroke (drawn directly from live DOM SVG)
+      // 7) Pointer arrow with exact fill + edgeStroke (drawn directly from live DOM SVG)
       const arrowSvg = targetEl.querySelector<SVGSVGElement>('[data-genie-arrow="1"] svg')
-      if (arrowSvg) drawSvgToCanvas(ctx, arrowSvg, wrapRect)
-      else if (h > cardH + 2) {
-        const px = Math.round(pointerLeft)
-        ctx.fillStyle = pointerStyle.background
-        ctx.beginPath(); ctx.moveTo(px - 10, cardH - 0.5); ctx.lineTo(px + 10, cardH - 0.5); ctx.lineTo(px, cardH + 9); ctx.closePath(); ctx.fill()
-      }
+      if (arrowSvg) drawSimpleSvg(ctx, arrowSvg, wrapRect)
       return canvas
     }
 
@@ -591,7 +533,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
       // genie-web already restored bubbleEl visibility & released WebGL in the exact same frame; now fade in outer shadow smoothly
       setIsAnimating(false); setGenieShadowReady(true); onSyncRects()
       if (unfreezeTimer) window.clearTimeout(unfreezeTimer)
-      unfreezeTimer = window.setTimeout(() => { unfreezeTimer = null; if (!cancelled) setGenieBackdropFrozen(false) }, 120)
+      unfreezeTimer = window.setTimeout(() => { unfreezeTimer = null; if (!cancelled) setGenieBackdropFrozen(false) }, 180)
     }
 
     const fallbackGsapReveal = () => {
@@ -771,13 +713,15 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
 
           <div className="relative z-10 flex items-center mb-2.5 min-w-0">
             {editing ? (
-              <div ref={editWrapRef} onBlur={(e) => { if (!editWrapRef.current?.contains(e.relatedTarget as Node | null)) commitRename() }} className="flex items-center gap-2">
+              <div ref={editWrapRef} onMouseDown={(e) => e.stopPropagation()} className="flex items-center gap-2">
                 <input ref={inputRef} value={draftName} onChange={(e) => setDraftName(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') { e.stopPropagation(); setDraftName(group.name); setEditing(false) } }}
-                  className={`px-2.5 py-1 text-[13px] font-medium rounded-xl outline-none border ${isLight ? 'bg-white/85 text-slate-900 border-sky-400/80' : 'bg-white/12 text-white border-sky-400/75'}`} />
+                  className={`select-text px-2.5 py-1 text-[13px] font-medium rounded-xl outline-none border ${isLight ? 'bg-white/85 text-slate-900 border-sky-400/80' : 'bg-white/12 text-white border-sky-400/75'}`} />
                 <div className="flex items-center gap-1.5 ml-1">
                   {(Object.keys(GROUP_COLOR_MAP) as GroupColor[]).map((colorKey) => (
-                    <button key={colorKey} type="button" title={GROUP_COLOR_MAP[colorKey].label} onMouseDown={(e) => e.preventDefault()} onClick={() => onChangeGroupColor(group.id, colorKey)}
+                    <button key={colorKey} type="button" title={GROUP_COLOR_MAP[colorKey].label}
+                      onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); onChangeGroupColor(group.id, colorKey) }}
+                      onClick={(e) => e.stopPropagation()}
                       className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
                         (group.groupColor || 'amber') === colorKey
                           ? isLight ? 'scale-125 ring-2 ring-slate-800/80' : 'scale-125 ring-2 ring-white/95'
@@ -785,12 +729,14 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
                       }`} style={{ backgroundColor: GROUP_COLOR_MAP[colorKey].dot }} />
                   ))}
                 </div>
-                <button type="button" onClick={commitRename} className="p-1.5 rounded-xl bg-sky-500/90 text-white hover:bg-sky-500 cursor-pointer" title="保存名称">
+                <button type="button" onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); commitRename() }} onClick={(e) => e.stopPropagation()}
+                  className="p-1.5 rounded-xl bg-sky-500/90 text-white hover:bg-sky-500 cursor-pointer" title="保存名称">
                   <Check className="w-3.5 h-3.5" />
                 </button>
               </div>
             ) : (
-              <div onDoubleClick={() => setEditing(true)} title="双击编辑名称与颜色" className="flex items-center gap-2 cursor-default min-w-0">
+              <div onDoubleClick={(e) => { e.stopPropagation(); setEditing(true) }} title="双击编辑名称与颜色"
+                className={`flex items-center gap-2 px-1.5 py-0.5 -ml-1.5 rounded-lg cursor-text transition-colors min-w-0 ${isLight ? 'hover:bg-slate-900/6' : 'hover:bg-white/10'}`}>
                 <span data-genie-dot="1" className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: groupPalette.dot, boxShadow: `0 0 8px ${groupPalette.glow}` }} />
                 <h2 className={`text-[14px] font-semibold tracking-wide truncate ${tone.text}`}>{group.name}</h2>
               </div>

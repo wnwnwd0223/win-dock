@@ -106,19 +106,27 @@ function parseCornerRadiusPx(roundedClass: string): number {
   return 22
 }
 
-export function getFrostedTintGradient(material: GlassMaterial, isLight: boolean, opacity: number): string {
+export function getTintStops(material: GlassMaterial, isLight: boolean, opacity: number): [string, string] {
   const a = Math.max(0.01, Math.min(0.96, opacity))
   if (material === 'frosted-acrylic') {
     return isLight
-      ? `linear-gradient(180deg, rgba(248,250,252,${a}) 0%, rgba(235,240,248,${Math.min(0.96, a * 1.04)}) 100%)`
-      : `linear-gradient(180deg, rgba(30,33,40,${a}) 0%, rgba(19,21,26,${Math.min(0.96, a * 1.06)}) 100%)`
+      ? [`rgba(248,250,252,${a})`, `rgba(235,240,248,${Math.min(0.96, a * 1.04)})`]
+      : [`rgba(30,33,40,${a})`, `rgba(19,21,26,${Math.min(0.96, a * 1.06)})`]
   }
   if (material === 'mica-silk') {
     return isLight
-      ? `linear-gradient(165deg, rgba(246,249,255,${a}) 0%, rgba(236,241,252,${a * 0.95}) 100%)`
-      : `linear-gradient(165deg, rgba(28,33,46,${a}) 0%, rgba(20,23,33,${Math.min(0.96, a * 1.04)}) 100%)`
+      ? [`rgba(246,249,255,${a})`, `rgba(236,241,252,${a * 0.95})`]
+      : [`rgba(28,33,46,${a})`, `rgba(20,23,33,${Math.min(0.96, a * 1.04)})`]
   }
-  return isLight ? `rgba(255, 255, 255, ${a})` : `rgba(15, 23, 42, ${a})`
+  const solid = isLight ? `rgba(255, 255, 255, ${a})` : `rgba(15, 23, 42, ${a})`
+  return [solid, solid]
+}
+
+export function getFrostedTintGradient(material: GlassMaterial, isLight: boolean, opacity: number): string {
+  const [c0, c1] = getTintStops(material, isLight, opacity)
+  if (material === 'frosted-acrylic') return `linear-gradient(180deg, ${c0} 0%, ${c1} 100%)`
+  if (material === 'mica-silk') return `linear-gradient(165deg, ${c0} 0%, ${c1} 100%)`
+  return c0
 }
 
 export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
