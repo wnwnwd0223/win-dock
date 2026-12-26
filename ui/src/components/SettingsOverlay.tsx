@@ -24,6 +24,7 @@ import type {
   ViewportMetrics,
 } from '../types/dock'
 import {
+  DOCK_STYLE_OPTIONS,
   DRAWER_ANIMATION_OPTIONS,
   HOVER_EFFECT_OPTIONS,
   MATERIAL_OPTIONS,
@@ -295,13 +296,77 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* 6 Glass Materials */}
+                {/* Dock Tray Morphology: 3D Glass Tabletop vs Floating Pill */}
                 <div>
                   <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                    玻璃材质（6 种风格 × 深浅双态，点击实时生效）
+                    Dock 玻璃托盘形态
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {MATERIAL_OPTIONS.map((mat) => {
+                  <div className="grid grid-cols-2 gap-2">
+                    {DOCK_STYLE_OPTIONS.map((opt) => {
+                      const active = settings.dockStyle === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ dockStyle: opt.id })}
+                          className={`flex items-center gap-2.5 p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
+                            active ? activeCard : subtleCard
+                          }`}
+                        >
+                          <div className="w-11 h-7 shrink-0 flex items-end justify-center">
+                            {opt.id === 'glass-shelf' ? (
+                              <div className="relative w-10 h-6 flex flex-col items-center justify-end">
+                                <div className="flex gap-1 mb-0.5 relative z-10">
+                                  <span className="w-2 h-2 rounded-[3px] bg-sky-400" />
+                                  <span className="w-2 h-2 rounded-[3px] bg-amber-400" />
+                                  <span className="w-2 h-2 rounded-[3px] bg-violet-400" />
+                                </div>
+                                <div
+                                  className={`w-10 h-2.5 rounded-t-[2px] rounded-b-[4px] border-b-2 ${
+                                    isLight
+                                      ? 'bg-sky-500/22 border-sky-600/60'
+                                      : 'bg-white/25 border-white/70'
+                                  }`}
+                                  style={{ clipPath: 'polygon(12% 0%, 88% 0%, 100% 100%, 0% 100%)' }}
+                                />
+                              </div>
+                            ) : (
+                              <div
+                                className={`w-10 h-4.5 rounded-full border flex items-center justify-center gap-1 ${
+                                  isLight
+                                    ? 'bg-sky-500/18 border-sky-600/45'
+                                    : 'bg-white/16 border-white/45'
+                                }`}
+                              >
+                                <span className="w-1.5 h-1.5 rounded-[2px] bg-sky-400" />
+                                <span className="w-1.5 h-1.5 rounded-[2px] bg-amber-400" />
+                                <span className="w-1.5 h-1.5 rounded-[2px] bg-violet-400" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[12px]">{opt.name}</div>
+                            <div
+                              className={`text-[10px] mt-0.5 truncate ${
+                                isLight ? 'text-slate-600' : 'text-white/60'
+                              }`}
+                            >
+                              {opt.desc}
+                            </div>
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Phone-grade Liquid Glass Series (4 Variants) */}
+                <div>
+                  <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
+                    手机级液态玻璃系列（4 款 · 凸透镜弯边 + 菲涅尔高光）
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {MATERIAL_OPTIONS.filter((m) => m.category === 'liquid').map((mat) => {
                       const active = settings.material === mat.id
                       return (
                         <button
@@ -314,11 +379,48 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                         >
                           <div
                             className={`w-full h-5 rounded-lg mb-1.5 border shadow-inner ${
-                              isLight ? 'border-slate-900/15' : 'border-white/30'
+                              isLight ? 'border-slate-900/15' : 'border-white/35'
                             }`}
                             style={{ background: isLight ? mat.swatchLight : mat.swatchDark }}
                           />
                           <div className="font-semibold text-[12px]">{mat.name}</div>
+                          <div
+                            className={`text-[10px] mt-0.5 truncate ${
+                              isLight ? 'text-slate-600' : 'text-white/60'
+                            }`}
+                          >
+                            {mat.tagline}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Classic Desktop Glass Series (5 Variants) */}
+                <div>
+                  <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
+                    经典桌面玻璃材质（5 款）
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {MATERIAL_OPTIONS.filter((m) => m.category === 'classic').map((mat) => {
+                      const active = settings.material === mat.id
+                      return (
+                        <button
+                          key={mat.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ material: mat.id })}
+                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
+                            active ? activeCard : subtleCard
+                          }`}
+                        >
+                          <div
+                            className={`w-full h-4.5 rounded-lg mb-1.5 border shadow-inner ${
+                              isLight ? 'border-slate-900/15' : 'border-white/30'
+                            }`}
+                            style={{ background: isLight ? mat.swatchLight : mat.swatchDark }}
+                          />
+                          <div className="font-semibold text-[11.5px]">{mat.name}</div>
                           <div
                             className={`text-[10px] mt-0.5 truncate ${
                               isLight ? 'text-slate-600' : 'text-white/60'
@@ -376,21 +478,30 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     />
                   </div>
 
-                  <div className={currentMaterialMeta.usesRefraction ? '' : 'opacity-45'}>
+                  <div className={currentMaterialMeta.refractKind !== 'none' ? '' : 'opacity-45'}>
                     <div className="flex justify-between mb-1">
-                      <span className={isLight ? 'text-slate-700' : 'text-white/80'}>液态折射</span>
+                      <span className={isLight ? 'text-slate-700' : 'text-white/80'}>
+                        {currentMaterialMeta.refractKind === 'prism' ? '棱镜色散' : '凸镜折射'}
+                      </span>
                       <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
-                        {currentMaterialMeta.usesRefraction ? `${settings.refractionStrength}` : '非折射'}
+                        {currentMaterialMeta.refractKind !== 'none'
+                          ? `${settings.refractionStrength}`
+                          : '非折射'}
                       </span>
                     </div>
                     <input
                       type="range"
                       min={0}
-                      max={28}
+                      max={32}
                       step={2}
-                      disabled={!currentMaterialMeta.usesRefraction}
+                      disabled={currentMaterialMeta.refractKind === 'none'}
                       value={settings.refractionStrength}
-                      style={sliderTrackStyle(settings.refractionStrength, 0, 28, !currentMaterialMeta.usesRefraction)}
+                      style={sliderTrackStyle(
+                        settings.refractionStrength,
+                        0,
+                        32,
+                        currentMaterialMeta.refractKind === 'none'
+                      )}
                       onChange={(e) =>
                         onUpdateSettings({ refractionStrength: parseInt(e.target.value, 10) })
                       }

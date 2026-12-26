@@ -28,7 +28,8 @@ const isWebViewHost = () => Boolean(window.chrome?.webview)
 
 export const DEFAULT_SETTINGS: DockSettings = {
   colorMode: 'dark',
-  material: 'liquid-glass',
+  material: 'ios-liquid',
+  dockStyle: 'glass-shelf',
   backdropMode: 'wallpaper',
   hoverEffect: 'macos-wave',
   drawerAnimation: 'liquid-pop',
@@ -40,9 +41,9 @@ export const DEFAULT_SETTINGS: DockSettings = {
   globalHotkeyEnabled: true,
   iconSize: 48,
   bottomMargin: 12,
-  glassOpacity: 0.68,
-  blurStrength: 20,
-  refractionStrength: 14,
+  glassOpacity: 0.42,
+  blurStrength: 14,
+  refractionStrength: 20,
 }
 
 const MOCK_DEFAULT_CONFIG: DockConfig = {
@@ -70,9 +71,13 @@ const MOCK_DEFAULT_CONFIG: DockConfig = {
 
 function normalizeConfig(raw: Partial<DockConfig> | undefined): DockConfig {
   const base = raw ?? MOCK_DEFAULT_CONFIG
+  const mergedSettings = { ...DEFAULT_SETTINGS, ...(base.settings ?? {}) }
+  if ((mergedSettings.material as string) === 'liquid-glass') {
+    mergedSettings.material = 'ios-liquid'
+  }
   return {
     version: base.version ?? 2,
-    settings: { ...DEFAULT_SETTINGS, ...(base.settings ?? {}) },
+    settings: mergedSettings,
     items: Array.isArray(base.items) ? base.items : MOCK_DEFAULT_CONFIG.items,
   }
 }

@@ -63,10 +63,16 @@ public class DockSettings
     public string ColorMode { get; set; } = "dark";
 
     /// <summary>
-    /// "liquid-glass" | "crystal-clear" | "frosted-acrylic" | "mica-silk" | "aurora-prism" | "obsidian-ceramic"
+    /// "ios-liquid" | "liquid-mercury" | "liquid-prism" | "liquid-frost" | "crystal-clear" | "frosted-acrylic" | "mica-silk" | "aurora-prism" | "obsidian-ceramic"
     /// </summary>
     [JsonPropertyName("material")]
-    public string Material { get; set; } = "liquid-glass";
+    public string Material { get; set; } = "ios-liquid";
+
+    /// <summary>
+    /// "glass-shelf" (3D glass tabletop like RuanMei Desk) | "floating-pill"
+    /// </summary>
+    [JsonPropertyName("dockStyle")]
+    public string DockStyle { get; set; } = "glass-shelf";
 
     /// <summary>
     /// "wallpaper" | "live"
@@ -117,13 +123,13 @@ public class DockSettings
     public int BottomMargin { get; set; } = 12;
 
     [JsonPropertyName("glassOpacity")]
-    public double GlassOpacity { get; set; } = 0.68;
+    public double GlassOpacity { get; set; } = 0.42;
 
     [JsonPropertyName("blurStrength")]
-    public int BlurStrength { get; set; } = 20;
+    public int BlurStrength { get; set; } = 14;
 
     [JsonPropertyName("refractionStrength")]
-    public int RefractionStrength { get; set; } = 14;
+    public int RefractionStrength { get; set; } = 20;
 }
 
 public class DockConfig
@@ -253,6 +259,14 @@ public static class ConfigStore
             }
             cfg.Settings.LegacyTheme = null;
             cfg.Version = 2;
+        }
+        if (cfg.Settings.Material == "liquid-glass")
+        {
+            cfg.Settings.Material = "ios-liquid";
+        }
+        if (string.IsNullOrWhiteSpace(cfg.Settings.DockStyle))
+        {
+            cfg.Settings.DockStyle = "glass-shelf";
         }
     }
 

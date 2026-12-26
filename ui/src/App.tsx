@@ -970,7 +970,7 @@ export default function App() {
             : null
 
   const renameBottomPx = settings.bottomMargin + settings.iconSize + 52
-  const glassLayoutKey = `${settings.bottomMargin}-${settings.iconSize}-${isDockHidden ? 1 : 0}`
+  const glassLayoutKey = `${settings.bottomMargin}-${settings.iconSize}-${settings.dockStyle}-${isDockHidden ? 1 : 0}`
 
   return (
     <div
@@ -1120,6 +1120,7 @@ export default function App() {
                 handleUpdateSettings({
                   colorMode: DEFAULT_SETTINGS.colorMode,
                   material: DEFAULT_SETTINGS.material,
+                  dockStyle: DEFAULT_SETTINGS.dockStyle,
                   cornerStyle: DEFAULT_SETTINGS.cornerStyle,
                   hoverEffect: DEFAULT_SETTINGS.hoverEffect,
                   drawerAnimation: DEFAULT_SETTINGS.drawerAnimation,
@@ -1216,6 +1217,7 @@ export default function App() {
           searchOpen={searchOpen}
           settingsOpen={settingsOpen}
           hasOpenOverlay={hasOpenOverlay}
+          dockStyle={settings.dockStyle}
           material={settings.material}
           resolvedMode={resolvedMode}
           backdropUrl={backdropUrl}

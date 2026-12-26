@@ -59,6 +59,65 @@
   }
 }
 
+/* True iOS 26 45-deg Fresnel Specular Rim (masked to 1.5px border only!) */
+.fresnel-rim-dark {
+  padding: 1.5px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.9) 0%,
+    rgba(255, 255, 255, 0.24) 26%,
+    rgba(255, 255, 255, 0.06) 52%,
+    rgba(186, 230, 253, 0.22) 76%,
+    rgba(255, 255, 255, 0.72) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.fresnel-rim-light {
+  padding: 1.5px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(255, 255, 255, 0.5) 30%,
+    rgba(255, 255, 255, 0.18) 54%,
+    rgba(255, 255, 255, 0.92) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.fresnel-rim-mercury {
+  padding: 1.75px;
+  background: linear-gradient(
+    130deg,
+    rgba(255, 255, 255, 1) 0%,
+    rgba(226, 232, 240, 0.45) 28%,
+    rgba(255, 255, 255, 0.12) 52%,
+    rgba(241, 245, 249, 0.92) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.fresnel-rim-prism {
+  padding: 1.6px;
+  background: linear-gradient(
+    132deg,
+    rgba(255, 255, 255, 0.95) 0%,
+    rgba(56, 189, 248, 0.72) 28%,
+    rgba(167, 139, 250, 0.36) 52%,
+    rgba(244, 114, 182, 0.74) 78%,
+    rgba(255, 255, 255, 0.9) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
 /* Material specular rims — dark & light calibrated */
 .rim-liquid-dark {
   box-shadow:

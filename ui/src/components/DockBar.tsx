@@ -22,6 +22,7 @@ import type {
   BackdropMode,
   CornerStyle,
   DockEntry,
+  DockStyle,
   GlassMaterial,
   GroupColor,
   HoverEffect,
@@ -51,6 +52,7 @@ interface DockBarProps {
   searchOpen: boolean
   settingsOpen: boolean
   hasOpenOverlay: boolean
+  dockStyle: DockStyle
   material: GlassMaterial
   resolvedMode: ResolvedColorMode
   backdropUrl: string | null
@@ -89,6 +91,7 @@ interface SortableDockItemProps {
   motionFeel: MotionFeel
   showReflection: boolean
   isSortingDock: boolean
+  isShelf: boolean
   isActive: boolean
   isLight: boolean
   onHoverChange: (entry: DockEntry | null, index: number) => void
@@ -109,6 +112,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     motionFeel,
     showReflection,
     isSortingDock,
+    isShelf,
     isActive,
     isLight,
     onHoverChange,
@@ -481,16 +485,32 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
             </motion.button>
           </div>
 
+          {/* Grounded tabletop contact shadow in 3D glass-shelf mode */}
+          {isShelf && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -bottom-[1px] rounded-full blur-[2.5px] transition-opacity duration-200"
+              style={{
+                width: Math.round(baseSize * 0.72),
+                height: 4,
+                opacity: hovered ? 0.18 : isLight ? 0.24 : 0.56,
+                background: isLight ? 'rgba(15,23,42,0.55)' : 'rgba(0,0,0,0.85)',
+              }}
+            />
+          )}
+
           {/* GPU-isolated upright-masked bottom reflection */}
           {showReflection && (
             <div
               aria-hidden="true"
-              className="pointer-events-none relative h-[8px] -mt-[1px] overflow-hidden transition-opacity duration-200"
+              className={`pointer-events-none relative -mt-[1px] overflow-hidden transition-opacity duration-200 ${
+                isShelf ? 'h-[11px]' : 'h-[8px]'
+              }`}
               style={{
                 width: Math.round(baseSize * 0.84),
-                opacity: hovered ? 0.16 : 0.36,
-                maskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.75) 0%, transparent 100%)',
-                WebkitMaskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.75) 0%, transparent 100%)',
+                opacity: hovered ? (isShelf ? 0.2 : 0.16) : isShelf ? 0.48 : 0.36,
+                maskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.82) 0%, transparent 100%)',
+                WebkitMaskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.82) 0%, transparent 100%)',
                 contain: 'strict',
               }}
             >
@@ -557,6 +577,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     searchOpen,
     settingsOpen,
     hasOpenOverlay,
+    dockStyle,
     material,
     resolvedMode,
     backdropUrl,
@@ -604,6 +625,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     }, [])
 
     const isLight = resolvedMode === 'light'
+    const isShelf = dockStyle === 'glass-shelf'
     const roundedClass = getCornerRadiusClass(cornerStyle, 'dock')
     const feel = getMotionFeel(motionFeel)
 
@@ -640,7 +662,11 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         cancelAnimationFrame(raf)
         window.removeEventListener('resize', measureRestingCenters)
       }
-    }, [measureRestingCenters, items, baseIconSize, cornerStyle])
+    }, [measureRestingCenters, items, baseIconSize, cornerStyle, dockStyle])
+
+    useEffect(() => {
+      onBoundsChange?.()
+    }, [dockStyle, onBoundsChange])
 
     // Register resting center getter for every group so GroupDrawer pointer arrow never drifts mid-wave
     useEffect(() => {
@@ -727,6 +753,127 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         ? -(Math.round(baseIconSize * (WAVE_MAX_SCALE - 1)) + 34)
         : -(Math.round(baseIconSize * 0.14) + 32)
 
+    const dockItemsContent = (
+      <>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={() => {
+            setIsSortingDock(true)
+            if (hideTooltipTimerRef.current) {
+              window.clearTimeout(hideTooltipTimerRef.current)
+              hideTooltipTimerRef.current = null
+            }
+            tooltipVisibleRef.current = false
+            setHoveredTooltip(null)
+            mouseX.set(Infinity)
+          }}
+          onDragCancel={() => setIsSortingDock(false)}
+          onDragEnd={handleDragEnd}
+        >
+          <SortableContext items={items.map((i) => i.id)} strategy={horizontalListSortingStrategy}>
+            <div className="flex items-end gap-2.5">
+              {items.map((entry, idx) => {
+                const isActive =
+                  (entry.type === 'group' && entry.id === activeGroupId) ||
+                  (entry.type === 'search' && searchOpen)
+
+                return (
+                  <SortableDockItem
+                    key={entry.id}
+                    entry={entry}
+                    index={idx}
+                    restingCentersRef={restingCentersRef}
+                    mouseX={mouseX}
+                    baseSize={baseIconSize}
+                    hoverEffect={hoverEffect}
+                    motionFeel={motionFeel}
+                    showReflection={showReflection}
+                    isSortingDock={isSortingDock}
+                    isShelf={isShelf}
+                    isActive={isActive}
+                    isLight={isLight}
+                    onHoverChange={handleHoverChange}
+                    onClick={onItemClick}
+                    onContextMenu={onItemContextMenu}
+                    onDropFiles={onDropFiles}
+                    registerSlotEl={registerSlotEl}
+                  />
+                )
+              })}
+            </div>
+          </SortableContext>
+        </DndContext>
+
+        {/* Glass hairline divider with generous left cushion for magnified last icon */}
+        <div
+          className={`ml-2.5 mr-1 self-end mb-[18px] h-7 w-[1px] rounded-full ${
+            isLight ? 'bg-slate-900/18' : 'bg-white/24'
+          }`}
+        />
+
+        {/* Minimal utility buttons */}
+        <div className="flex items-center gap-1.5 self-end pb-[12px]">
+          <motion.button
+            type="button"
+            whileHover={{ scale: 1.12, y: -2 }}
+            whileTap={{ scale: 0.9 }}
+            transition={{ type: 'spring', ...feel.spring }}
+            onClick={(e) => {
+              e.stopPropagation()
+              onQuickAddGroup()
+            }}
+            title="新建分组"
+            className={`w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
+              isLight
+                ? 'bg-white/55 hover:bg-white/80 text-slate-800 border border-white/70 shadow-xs'
+                : 'bg-white/12 hover:bg-white/22 text-white/90 border border-white/18 shadow-xs'
+            }`}
+          >
+            <Plus className="w-4 h-4" strokeWidth={2.2} />
+          </motion.button>
+
+          <motion.button
+            type="button"
+            whileHover={{ scale: 1.12, y: -2 }}
+            whileTap={{ scale: 0.9 }}
+            transition={{ type: 'spring', ...feel.spring }}
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggleSettings()
+            }}
+            title="材质、动效与设置"
+            className={`w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
+              settingsOpen
+                ? 'bg-sky-500/92 text-white shadow-[0_0_14px_rgba(56,189,248,0.58)]'
+                : isLight
+                  ? 'bg-white/55 hover:bg-white/80 text-slate-800 border border-white/70 shadow-xs'
+                  : 'bg-white/12 hover:bg-white/22 text-white/90 border border-white/18 shadow-xs'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4" strokeWidth={2} />
+          </motion.button>
+        </div>
+      </>
+    )
+
+    const shelfFrontEdgeBackground =
+      material === 'liquid-prism' || material === 'aurora-prism'
+        ? isLight
+          ? 'linear-gradient(90deg, rgba(186,230,253,0.92) 0%, rgba(255,255,255,0.95) 36%, rgba(233,213,255,0.92) 70%, rgba(251,207,232,0.92) 100%)'
+          : 'linear-gradient(90deg, rgba(56,189,248,0.62) 0%, rgba(255,255,255,0.58) 38%, rgba(167,139,250,0.62) 72%, rgba(244,114,182,0.56) 100%)'
+        : material === 'liquid-mercury'
+          ? isLight
+            ? 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(203,213,225,0.88) 100%)'
+            : 'linear-gradient(180deg, rgba(248,250,252,0.72) 0%, rgba(100,116,139,0.52) 100%)'
+          : material === 'obsidian-ceramic'
+            ? isLight
+              ? 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(215,222,232,0.94) 100%)'
+              : 'linear-gradient(180deg, rgba(64,68,78,0.94) 0%, rgba(18,20,25,0.98) 100%)'
+            : isLight
+              ? 'linear-gradient(180deg, rgba(255,255,255,0.95) 0%, rgba(218,234,252,0.76) 100%)'
+              : 'linear-gradient(180deg, rgba(255,255,255,0.54) 0%, rgba(148,186,232,0.28) 55%, rgba(15,23,42,0.68) 100%)'
+
     return (
       <div
         onMouseMove={(e) => mouseX.set(e.clientX)}
@@ -795,125 +942,113 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
           )}
         </AnimatePresence>
 
-        <LiquidGlassSurface
-          surfaceRef={dockRef}
-          material={material}
-          resolvedMode={resolvedMode}
-          backdropUrl={backdropUrl}
-          backdropMode={backdropMode}
-          viewport={viewport}
-          opacity={glassOpacity}
-          blurStrength={blurStrength}
-          refractionStrength={refractionStrength}
-          roundedClass={roundedClass}
-          layoutKey={layoutKey}
-          paused={paused}
-          onBoundsChange={onBoundsChange}
-          allowOverflow
-          className={`transition-shadow duration-200 ${
-            dragFileOverDock ? 'ring-2 ring-sky-400/90 shadow-[0_0_28px_rgba(56,189,248,0.45)]' : ''
-          }`}
-          contentClassName="flex items-end gap-2.5 px-4.5 pt-2.5 pb-1.5"
-        >
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            onDragStart={() => {
-              setIsSortingDock(true)
-              if (hideTooltipTimerRef.current) {
-                window.clearTimeout(hideTooltipTimerRef.current)
-                hideTooltipTimerRef.current = null
-              }
-              tooltipVisibleRef.current = false
-              setHoveredTooltip(null)
-              mouseX.set(Infinity)
-            }}
-            onDragCancel={() => setIsSortingDock(false)}
-            onDragEnd={handleDragEnd}
-          >
-            <SortableContext items={items.map((i) => i.id)} strategy={horizontalListSortingStrategy}>
-              <div className="flex items-end gap-2.5">
-                {items.map((entry, idx) => {
-                  const isActive =
-                    (entry.type === 'group' && entry.id === activeGroupId) ||
-                    (entry.type === 'search' && searchOpen)
-
-                  return (
-                    <SortableDockItem
-                      key={entry.id}
-                      entry={entry}
-                      index={idx}
-                      restingCentersRef={restingCentersRef}
-                      mouseX={mouseX}
-                      baseSize={baseIconSize}
-                      hoverEffect={hoverEffect}
-                      motionFeel={motionFeel}
-                      showReflection={showReflection}
-                      isSortingDock={isSortingDock}
-                      isActive={isActive}
-                      isLight={isLight}
-                      onHoverChange={handleHoverChange}
-                      onClick={onItemClick}
-                      onContextMenu={onItemContextMenu}
-                      onDropFiles={onDropFiles}
-                      registerSlotEl={registerSlotEl}
-                    />
-                  )
-                })}
-              </div>
-            </SortableContext>
-          </DndContext>
-
-          {/* Glass hairline divider with generous left cushion for magnified last icon */}
+        {isShelf ? (
+          /* === 3D Glass Tabletop Shelf Mode (classic 软媒桌面 glass desk feel, icons standing ON TOP) === */
           <div
-            className={`ml-2.5 mr-1 self-center h-7 w-[1px] rounded-full ${
-              isLight ? 'bg-slate-900/15' : 'bg-white/20'
-            }`}
-          />
-
-          {/* Minimal utility buttons */}
-          <div className="flex items-center gap-1.5 self-center pb-[6px]">
-            <motion.button
-              type="button"
-              whileHover={{ scale: 1.12, y: -2 }}
-              whileTap={{ scale: 0.9 }}
-              transition={{ type: 'spring', ...feel.spring }}
-              onClick={(e) => {
-                e.stopPropagation()
-                onQuickAddGroup()
+            ref={dockRef}
+            className="relative flex items-end justify-center"
+          >
+            {/* 3D Perspective Glass Table Deck behind lower half of icons */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0"
+              style={{
+                height: Math.round(baseIconSize * 0.62 + 18),
+                perspective: '420px',
+                perspectiveOrigin: '50% 100%',
               }}
-              title="新建分组"
-              className={`w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
-                isLight
-                  ? 'bg-slate-900/8 hover:bg-slate-900/14 text-slate-700'
-                  : 'bg-white/10 hover:bg-white/18 text-white/85'
-              }`}
             >
-              <Plus className="w-4 h-4" strokeWidth={2.2} />
-            </motion.button>
+              {/* Soft grounded tabletop drop shadow */}
+              <div
+                className="absolute inset-x-3 -bottom-2 h-4 rounded-full blur-md"
+                style={{
+                  background: isLight ? 'rgba(15,23,42,0.22)' : 'rgba(0,0,0,0.62)',
+                }}
+              />
 
-            <motion.button
-              type="button"
-              whileHover={{ scale: 1.12, y: -2 }}
-              whileTap={{ scale: 0.9 }}
-              transition={{ type: 'spring', ...feel.spring }}
-              onClick={(e) => {
-                e.stopPropagation()
-                onToggleSettings()
-              }}
-              title="材质、动效与设置"
-              className={`w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
-                settingsOpen
-                  ? 'bg-sky-500/90 text-white shadow-[0_0_14px_rgba(56,189,248,0.55)]'
-                  : isLight
-                    ? 'bg-slate-900/8 hover:bg-slate-900/14 text-slate-700'
-                    : 'bg-white/10 hover:bg-white/18 text-white/85'
-              }`}
-            >
-              <SlidersHorizontal className="w-4 h-4" strokeWidth={2} />
-            </motion.button>
+              {/* Tilted 3D LiquidGlass Tabletop Surface */}
+              <div
+                className="absolute inset-x-0 bottom-[6px]"
+                style={{
+                  height: '126%',
+                  transform: 'rotateX(48deg)',
+                  transformOrigin: '50% 100%',
+                }}
+              >
+                <LiquidGlassSurface
+                  material={material}
+                  resolvedMode={resolvedMode}
+                  backdropUrl={backdropUrl}
+                  backdropMode={backdropMode}
+                  viewport={viewport}
+                  opacity={glassOpacity}
+                  blurStrength={blurStrength}
+                  refractionStrength={refractionStrength}
+                  roundedClass="rounded-t-[18px] rounded-b-[10px]"
+                  layoutKey={layoutKey}
+                  paused={paused}
+                  onBoundsChange={onBoundsChange}
+                  className={`w-full h-full transition-shadow duration-200 ${
+                    dragFileOverDock
+                      ? 'ring-2 ring-sky-400/90 shadow-[0_0_28px_rgba(56,189,248,0.45)]'
+                      : ''
+                  }`}
+                  contentClassName="w-full h-full"
+                >
+                  {/* Specular tabletop sheen line across the horizontal glass deck */}
+                  <div
+                    className="w-full h-full"
+                    style={{
+                      background: isLight
+                        ? 'linear-gradient(180deg, rgba(255,255,255,0.46) 0%, rgba(255,255,255,0.06) 46%, rgba(255,255,255,0.28) 100%)'
+                        : 'linear-gradient(180deg, rgba(255,255,255,0.2) 0%, rgba(255,255,255,0.02) 48%, rgba(255,255,255,0.14) 100%)',
+                    }}
+                  />
+                </LiquidGlassSurface>
+              </div>
+
+              {/* Polished 6px Front Cut-Glass Thickness Bevel Edge */}
+              <div
+                className="absolute inset-x-[1px] bottom-0 h-[6px] rounded-b-[9px] rounded-t-[2px]"
+                style={{
+                  background: shelfFrontEdgeBackground,
+                  boxShadow: isLight
+                    ? 'inset 0 1px 0 rgba(255,255,255,0.96), 0 4px 12px rgba(15,23,42,0.18)'
+                    : 'inset 0 1px 0 rgba(255,255,255,0.72), 0 6px 18px rgba(0,0,0,0.65)',
+                }}
+              />
+            </div>
+
+            {/* Standing Foreground Icons on top of the 3D glass table */}
+            <div className="relative z-10 flex items-end gap-2.5 px-7 pt-1 pb-[8px]">
+              {dockItemsContent}
+            </div>
           </div>
-        </LiquidGlassSurface>
+        ) : (
+          /* === Modern Floating Glass Pill Mode === */
+          <LiquidGlassSurface
+            surfaceRef={dockRef}
+            material={material}
+            resolvedMode={resolvedMode}
+            backdropUrl={backdropUrl}
+            backdropMode={backdropMode}
+            viewport={viewport}
+            opacity={glassOpacity}
+            blurStrength={blurStrength}
+            refractionStrength={refractionStrength}
+            roundedClass={roundedClass}
+            layoutKey={layoutKey}
+            paused={paused}
+            onBoundsChange={onBoundsChange}
+            allowOverflow
+            className={`transition-shadow duration-200 ${
+              dragFileOverDock ? 'ring-2 ring-sky-400/90 shadow-[0_0_28px_rgba(56,189,248,0.45)]' : ''
+            }`}
+            contentClassName="flex items-end gap-2.5 px-4.5 pt-2.5 pb-1.5"
+          >
+            {dockItemsContent}
+          </LiquidGlassSurface>
+        )}
       </div>
     )
   }

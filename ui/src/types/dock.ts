@@ -2,12 +2,17 @@ export type ColorMode = 'dark' | 'light' | 'system'
 export type ResolvedColorMode = 'dark' | 'light'
 
 export type GlassMaterial =
-  | 'liquid-glass'
+  | 'ios-liquid'
+  | 'liquid-mercury'
+  | 'liquid-prism'
+  | 'liquid-frost'
   | 'crystal-clear'
   | 'frosted-acrylic'
   | 'mica-silk'
   | 'aurora-prism'
   | 'obsidian-ceramic'
+
+export type DockStyle = 'glass-shelf' | 'floating-pill'
 
 export type BackdropMode = 'wallpaper' | 'live'
 
@@ -48,6 +53,7 @@ export interface DockEntry {
 export interface DockSettings {
   colorMode: ColorMode
   material: GlassMaterial
+  dockStyle: DockStyle
   backdropMode: BackdropMode
   hoverEffect: HoverEffect
   drawerAnimation: DrawerAnimation
