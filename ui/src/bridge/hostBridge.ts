@@ -1,11 +1,15 @@
 import type {
+  AppWindowInfo,
   BackdropMode,
+  CaptureRect,
   DockAppItem,
   DockConfig,
   DockSettings,
   InitStatePayload,
   InteractiveRect,
+  RecycleBinState,
   ScannedShortcut,
+  SystemCommandId,
   ViewportMetrics,
 } from '../types/dock'
 
@@ -32,21 +36,28 @@ export const DEFAULT_SETTINGS: DockSettings = {
   dockStyle: 'glass-shelf',
   backdropMode: 'wallpaper',
   hoverEffect: 'macos-wave',
-  drawerAnimation: 'liquid-pop',
+  drawerAnimation: 'gsap-flip',
+  folderIconAnimation: 'flap-3d',
   motionFeel: 'silky',
   cornerStyle: 'rounded',
   autoHide: false,
+  autoHideFullscreen: true,
+  showRunningIndicators: true,
+  showRecycleBin: true,
   showReflection: true,
   showTooltips: true,
   globalHotkeyEnabled: true,
   iconSize: 48,
   bottomMargin: 12,
-  glassOpacity: 0.28,
+  dockOffsetX: 0,
+  dockLocked: false,
+  glassOpacity: 0,
   blurStrength: 6,
-  refractionStrength: 24,
-  dispersionStrength: 26,
-  specularIntensity: 115,
-  saturationBoost: 220,
+  refractionStrength: 70,
+  dispersionStrength: 20,
+  specularIntensity: 100,
+  saturationBoost: 140,
+  glassElasticity: 0.12,
   shelfLength: 32,
   shelfDepth: 54,
   shelfThickness: 7,
@@ -210,9 +221,35 @@ class HostBridge {
     this.fire('setInteractiveRects', { rects, hasOpenOverlay })
   }
 
-  public async launch(path: string): Promise<{ ok: boolean }> {
+  public async launch(
+    path: string,
+    forceNew = false
+  ): Promise<{ ok: boolean; action?: 'activated' | 'minimized' | 'launched' }> {
+    if (!isWebViewHost()) return { ok: true, action: 'launched' }
+    return this.request('launch', { path, forceNew })
+  }
+
+  public async listAppWindows(path: string): Promise<{ windows: AppWindowInfo[] }> {
+    if (!isWebViewHost()) return { windows: [] }
+    return this.request('listAppWindows', { path }, 6000)
+  }
+
+  public async activateWindow(
+    hwnd: number,
+    toggleMinimize = true
+  ): Promise<{ ok: boolean; action?: 'activated' | 'minimized' | 'missing' }> {
+    if (!isWebViewHost()) return { ok: true, action: 'activated' }
+    return this.request('activateWindow', { hwnd, toggleMinimize })
+  }
+
+  public async minimizeWindow(hwnd: number): Promise<{ ok: boolean }> {
     if (!isWebViewHost()) return { ok: true }
-    return this.request('launch', { path })
+    return this.request('minimizeWindow', { hwnd })
+  }
+
+  public async closeWindow(hwnd: number): Promise<{ ok: boolean }> {
+    if (!isWebViewHost()) return { ok: true }
+    return this.request('closeWindow', { hwnd })
   }
 
   public async openLocation(path: string): Promise<void> {
@@ -234,16 +271,56 @@ class HostBridge {
     return this.request('pickFolder', undefined, 0)
   }
 
-  public dropFiles(files: FileList, targetGroupId: string | null): void {
+  public dropFiles(
+    files: FileList,
+    targetGroupId: string | null,
+    opts?: { dropAction?: 'add' | 'openWithApp' | 'recycle'; targetAppPath?: string }
+  ): void {
     if (!isWebViewHost()) return
     const arr = Array.from(files)
     if (arr.length === 0) return
     if (window.chrome?.webview?.postMessageWithAdditionalObjects) {
       window.chrome.webview.postMessageWithAdditionalObjects(
-        JSON.stringify({ type: 'dropFiles', payload: { targetGroupId } }),
+        JSON.stringify({
+          type: 'dropFiles',
+          payload: {
+            targetGroupId,
+            dropAction: opts?.dropAction ?? 'add',
+            targetAppPath: opts?.targetAppPath ?? '',
+          },
+        }),
         arr
       )
     }
+  }
+
+  public async listFolder(
+    path: string,
+    sortBy: 'modified' | 'name' = 'modified',
+    limit = 40
+  ): Promise<{ exists: boolean; totalCount: number; items: DockAppItem[] }> {
+    if (!isWebViewHost()) return { exists: true, totalCount: 0, items: [] }
+    return this.request('listFolder', { path, sortBy, limit }, 20000)
+  }
+
+  public async openRecycleBin(): Promise<{ ok: boolean }> {
+    if (!isWebViewHost()) return { ok: true }
+    return this.request('openRecycleBin')
+  }
+
+  public async emptyRecycleBin(): Promise<{ ok: boolean } & Partial<RecycleBinState>> {
+    if (!isWebViewHost()) return { ok: true, itemCount: 0, sizeBytes: 0 }
+    return this.request('emptyRecycleBin', undefined, 30000)
+  }
+
+  public async runSystemCommand(command: SystemCommandId): Promise<{ ok: boolean }> {
+    if (!isWebViewHost()) return { ok: true }
+    return this.request('runSystemCommand', { command }, 20000)
+  }
+
+  public async pickCustomIcon(): Promise<{ iconUrl: string }> {
+    if (!isWebViewHost()) return { iconUrl: '' }
+    return this.request('pickCustomIcon', undefined, 0)
   }
 
   public async scanShortcuts(): Promise<{ shortcuts: ScannedShortcut[] }> {
@@ -252,8 +329,14 @@ class HostBridge {
   }
 
   public async refreshBackdrop(
+    mode: BackdropMode,
+    fullWindow = false
+  ): Promise<{
+    backdropUrl: string | null
     mode: BackdropMode
-  ): Promise<{ backdropUrl: string | null; mode: BackdropMode; viewport: ViewportMetrics }> {
+    viewport: ViewportMetrics
+    captureRect?: CaptureRect | null
+  }> {
     if (!isWebViewHost()) {
       return {
         backdropUrl: null,
@@ -269,7 +352,7 @@ class HostBridge {
         },
       }
     }
-    return this.request('refreshBackdrop', { mode })
+    return this.request('refreshBackdrop', { mode, fullWindow })
   }
 
   public async setAutoStart(enabled: boolean): Promise<{ enabled: boolean }> {

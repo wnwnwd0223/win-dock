@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AnimatePresence,
+  animate,
   motion,
   useMotionValue,
   useSpring,
@@ -17,23 +18,25 @@ import {
 } from '@dnd-kit/core'
 import { SortableContext, horizontalListSortingStrategy, useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { AppWindow, Plus, Search, SlidersHorizontal } from 'lucide-react'
+import { AppWindow, Plus, SlidersHorizontal } from 'lucide-react'
 import type {
   BackdropMode,
   CornerStyle,
   DockEntry,
   DockStyle,
-  DrawerAnimation,
+  FolderIconAnimation,
   GlassMaterial,
   GroupColor,
   HoverEffect,
   MotionFeel,
+  RecycleBinState,
   ResolvedColorMode,
   ViewportMetrics,
 } from '../types/dock'
 import { getCornerRadiusClass, getMotionFeel } from '../theme/designTokens'
 import { LiquidGlassSurface } from './LiquidGlassSurface'
 import { GroupFolderIcon, GROUP_COLOR_MAP } from './GroupFolderIcon'
+import { RecycleBinIcon } from './RecycleBinIcon'
 
 /**
  * Smooth continuous Gaussian bell curve (RuanMei Desk / macOS Dock fluid rolling wave).
@@ -64,6 +67,7 @@ interface DockBarProps {
   dispersionStrength: number
   specularIntensity: number
   saturationBoost: number
+  glassElasticity?: number
   shelfLength: number
   shelfDepth: number
   shelfThickness: number
@@ -77,21 +81,39 @@ interface DockBarProps {
   cornerStyle: CornerStyle
   baseIconSize: number
   hoverEffect: HoverEffect
-  drawerAnimation: DrawerAnimation
+  folderIconAnimation: FolderIconAnimation
   motionFeel: MotionFeel
+  dockLocked: boolean
+  isDraggingDock: boolean
+  dockOffsetX: number
   showReflection: boolean
   showTooltips: boolean
+  showRunningIndicators: boolean
+  runningApps: Record<string, number>
+  showRecycleBin: boolean
+  recycleBin: RecycleBinState
   layoutKey?: string | number
   paused?: boolean
   onBoundsChange?: () => void
   dockRef: React.RefObject<HTMLDivElement | null>
-  onItemClick: (entry: DockEntry, restingCenterX: number) => void
+  onItemClick: (
+    entry: DockEntry,
+    restingCenterX: number,
+    shiftKey: boolean
+  ) => Promise<'activated' | 'minimized' | 'launched' | void> | void
   onItemContextMenu: (e: React.MouseEvent, entry: DockEntry) => void
   onDockContextMenu: (e: React.MouseEvent) => void
   onReorder: (activeId: string, overId: string) => void
   onDropFiles: (files: FileList, targetGroupId: string | null) => void
+  onDropFilesOnApp: (files: FileList, appEntry: DockEntry) => void
+  onDropFilesToRecycleBin: (files: FileList) => void
+  onRecycleBinClick: () => void
+  onRecycleBinContextMenu: (e: React.MouseEvent) => void
   onQuickAddGroup: () => void
   onToggleSettings: () => void
+  onStartDockDrag: (e: React.PointerEvent) => void
+  onResetDockPosition: () => void
+  onAppHoverPreview?: (entry: DockEntry | null, centerX: number, runningCount: number) => void
   registerGroupCenter: (groupId: string, getCenterX: (() => number) | null) => void
 }
 
@@ -103,17 +125,24 @@ interface SortableDockItemProps {
   baseSize: number
   waveIntensity: number
   hoverEffect: HoverEffect
-  drawerAnimation: DrawerAnimation
+  folderIconAnimation: FolderIconAnimation
   motionFeel: MotionFeel
   showReflection: boolean
+  showRunningIndicators: boolean
+  runningCount: number
   isSortingDock: boolean
   isShelf: boolean
   isActive: boolean
   isLight: boolean
   onHoverChange: (entry: DockEntry | null, index: number) => void
-  onClick: (entry: DockEntry, restingCenterX: number) => void
+  onClick: (
+    entry: DockEntry,
+    restingCenterX: number,
+    shiftKey: boolean
+  ) => Promise<'activated' | 'minimized' | 'launched' | void> | void
   onContextMenu: (e: React.MouseEvent, entry: DockEntry) => void
   onDropFiles: (files: FileList, targetGroupId: string | null) => void
+  onDropFilesOnApp: (files: FileList, appEntry: DockEntry) => void
   registerSlotEl: (index: number, el: HTMLDivElement | null) => void
 }
 
@@ -126,9 +155,11 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     baseSize,
     waveIntensity,
     hoverEffect,
-    drawerAnimation,
+    folderIconAnimation,
     motionFeel,
     showReflection,
+    showRunningIndicators,
+    runningCount,
     isSortingDock,
     isShelf,
     isActive,
@@ -137,17 +168,18 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     onClick,
     onContextMenu,
     onDropFiles,
+    onDropFilesOnApp,
     registerSlotEl,
   }) => {
     const slotRef = useRef<HTMLDivElement | null>(null)
     const cachedTiltRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
       null
     )
-    const bounceTimerRef = useRef<number | null>(null)
+    const clickBounceY = useMotionValue(0)
+    const clickAnimRef = useRef<{ stop: () => void } | null>(null)
 
     const [hovered, setHovered] = useState(false)
-    const [dragOverGroup, setDragOverGroup] = useState(false)
-    const [bouncing, setBouncing] = useState(false)
+    const [dragOverKind, setDragOverKind] = useState<'none' | 'group' | 'app'>('none')
     const [jellySettled, setJellySettled] = useState(false)
 
     const feel = getMotionFeel(motionFeel)
@@ -166,7 +198,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
 
     useEffect(() => {
       return () => {
-        if (bounceTimerRef.current) window.clearTimeout(bounceTimerRef.current)
+        clickAnimRef.current?.stop()
       }
     }, [])
 
@@ -243,23 +275,38 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       registerSlotEl(index, el)
     }
 
-    const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const triggerWin11TaskbarNudge = (direction: 'up' | 'down') => {
+      clickAnimRef.current?.stop()
+      clickBounceY.set(0)
+      const peakY = direction === 'up' ? -9.5 : 6.5
+      clickAnimRef.current = animate(clickBounceY, [0, peakY, 0], {
+        duration: direction === 'up' ? 0.27 : 0.24,
+        times: [0, 0.4, 1],
+        ease: [
+          [0.22, 1, 0.36, 1],
+          [0.4, 0, 0.2, 1],
+        ],
+      })
+    }
+
+    const handleClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation()
-      if (entry.type === 'app') {
-        if (bounceTimerRef.current) window.clearTimeout(bounceTimerRef.current)
-        setJellySettled(true)
-        setBouncing(true)
-        bounceTimerRef.current = window.setTimeout(() => {
-          setBouncing(false)
-          bounceTimerRef.current = null
-        }, 520)
-      }
       const restingX =
         restingCentersRef.current[index] ??
         (slotRef.current
           ? slotRef.current.getBoundingClientRect().left + slotRef.current.offsetWidth / 2
           : window.innerWidth / 2)
-      onClick(entry, restingX)
+      if (entry.type === 'app') {
+        setJellySettled(true)
+        const action = await onClick(entry, restingX, e.shiftKey)
+        if (action === 'minimized') {
+          triggerWin11TaskbarNudge('down')
+        } else if (action === 'activated' || action === 'launched') {
+          triggerWin11TaskbarNudge('up')
+        }
+        return
+      }
+      onClick(entry, restingX, e.shiftKey)
     }
 
     const handleMouseEnter = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -294,16 +341,21 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       if (e.dataTransfer.types.includes('Files')) {
         e.preventDefault()
         e.stopPropagation()
-        if (entry.type === 'group') setDragOverGroup(true)
+        if (entry.type === 'group') setDragOverKind('group')
+        else if (entry.type === 'app') setDragOverKind('app')
       }
     }
 
     const handleDrop = (e: React.DragEvent) => {
-      setDragOverGroup(false)
+      setDragOverKind('none')
       if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
         e.preventDefault()
         e.stopPropagation()
-        onDropFiles(e.dataTransfer.files, entry.type === 'group' ? entry.id : null)
+        if (entry.type === 'app') {
+          onDropFilesOnApp(e.dataTransfer.files, entry)
+        } else {
+          onDropFiles(e.dataTransfer.files, entry.type === 'group' ? entry.id : null)
+        }
       }
     }
 
@@ -331,20 +383,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       }
     }
 
-    // Classic RuanMei / macOS crisp double-hop launch feedback
-    const getNonWaveAnimate = () => {
-      if (bouncing) {
-        const rest = getHoverTarget()
-        const restY = typeof rest.y === 'number' ? rest.y : 0
-        const restS = typeof rest.scaleX === 'number' ? rest.scaleX : 1.08
-        return {
-          y: [null, restY - 15, restY - 1, restY - 7, restY],
-          scaleX: [null, restS * 1.06, restS * 0.96, restS * 1.03, restS],
-          scaleY: [null, restS * 1.06, restS * 0.96, restS * 1.03, restS],
-        }
-      }
-      return getHoverTarget()
-    }
+    const getNonWaveAnimate = () => getHoverTarget()
 
     const sortableStyle: React.CSSProperties = {
       transform: CSS.Transform.toString(transform),
@@ -362,30 +401,76 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       ].dot
 
     const renderIconGraphic = () => {
-      if (entry.type === 'group') {
+      if (entry.type === 'group' || entry.type === 'folder') {
+        if (entry.customIcon && entry.iconUrl) {
+          return (
+            <div className="relative w-[90%] h-[90%] flex items-center justify-center">
+              {isActive && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-full blur-md opacity-75"
+                  style={{ background: groupDotColor }}
+                />
+              )}
+              <img
+                src={entry.iconUrl}
+                alt={entry.name}
+                draggable={false}
+                className="relative z-10 w-full h-full object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.38)]"
+              />
+            </div>
+          )
+        }
         return (
           <GroupFolderIcon
-            color={entry.groupColor}
+            color={entry.groupColor || (entry.type === 'folder' ? 'sky' : 'amber')}
             childrenItems={entry.children}
             isOpen={isActive}
-            drawerAnimation={drawerAnimation}
+            folderIconAnimation={folderIconAnimation}
+            isLiveFolder={entry.type === 'folder'}
           />
         )
       }
       if (entry.type === 'search') {
+        const gradId = `dock-search-grad-${entry.id}`
         return (
-          <div
-            className="w-[88%] h-[88%] rounded-[28%] flex items-center justify-center transition-colors duration-200"
-            style={{
-              background: isActive
-                ? 'linear-gradient(145deg, #38bdf8, #2563eb)'
-                : 'linear-gradient(145deg, rgba(251,146,60,0.96), rgba(234,88,12,0.96))',
-              boxShadow:
-                'inset 0 1.5px 0 rgba(255,255,255,0.62), 0 6px 14px rgba(0,0,0,0.34)',
-            }}
+          <svg
+            viewBox="0 0 64 64"
+            className="w-[88%] h-[88%] overflow-visible drop-shadow-[0_4px_8px_rgba(0,0,0,0.42)]"
+            aria-hidden="true"
           >
-            <Search className="w-[54%] h-[54%] text-white drop-shadow-xs" strokeWidth={2.5} />
-          </div>
+            <defs>
+              <linearGradient id={gradId} x1="15%" y1="10%" x2="85%" y2="90%">
+                <stop offset="0%" stopColor={isActive ? '#7dd3fc' : '#fdba74'} />
+                <stop offset="48%" stopColor={isActive ? '#38bdf8' : '#f97316'} />
+                <stop offset="100%" stopColor={isActive ? '#2563eb' : '#c2410c'} />
+              </linearGradient>
+            </defs>
+            <line
+              x1="41"
+              y1="41"
+              x2="56"
+              y2="56"
+              stroke={`url(#${gradId})`}
+              strokeWidth="8.2"
+              strokeLinecap="round"
+            />
+            <circle
+              cx="27.5"
+              cy="27.5"
+              r="18"
+              fill={isActive ? 'rgba(56,189,248,0.14)' : 'rgba(251,146,60,0.08)'}
+              stroke={`url(#${gradId})`}
+              strokeWidth="6.8"
+            />
+            <path
+              d="M17.5 21.5 A12 12 0 0 1 28 15.2"
+              fill="none"
+              stroke="rgba(255,255,255,0.68)"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+            />
+          </svg>
         )
       }
       if (entry.iconUrl) {
@@ -407,6 +492,50 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
           }`}
         >
           <AppWindow className="w-[52%] h-[52%]" />
+        </div>
+      )
+    }
+
+    // Compact draggable vertical glass spacer divider
+    if (entry.type === 'spacer') {
+      return (
+        <div
+          ref={setSlotMergedRef}
+          style={sortableStyle}
+          className="relative flex flex-col items-center justify-end"
+        >
+          <motion.div
+            style={isWave ? { x: wavePushX, willChange: 'transform' } : undefined}
+            className="relative flex flex-col items-center justify-end"
+          >
+            <div
+              ref={setNodeRef}
+              {...attributes}
+              {...listeners}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                onContextMenu(e, entry)
+              }}
+              title="玻璃分隔线（可拖动排序，右键移除）"
+              style={{ width: 16, height: baseSize }}
+              className="flex items-center justify-center cursor-grab active:cursor-grabbing group"
+            >
+              <div
+                className={`w-[2px] h-[64%] rounded-full transition-all duration-150 ${
+                  isLight
+                    ? 'bg-slate-900/22 group-hover:bg-sky-500/75 group-hover:w-[3px]'
+                    : 'bg-white/28 group-hover:bg-sky-300/85 group-hover:w-[3px]'
+                }`}
+                style={{
+                  boxShadow: isLight
+                    ? '1px 0 0 rgba(255,255,255,0.65)'
+                    : '0 0 6px rgba(255,255,255,0.22)',
+                }}
+              />
+            </div>
+            <div className={showReflection ? (isShelf ? 'h-[17px]' : 'h-[13px]') : 'h-[6px]'} />
+          </motion.div>
         </div>
       )
     }
@@ -457,7 +586,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
               onMouseMove={handleMouseMove}
               onMouseLeave={handleMouseLeave}
               onDragOver={handleDragOver}
-              onDragLeave={() => setDragOverGroup(false)}
+              onDragLeave={() => setDragOverKind('none')}
               onDrop={handleDrop}
               style={
                 isWave
@@ -485,35 +614,31 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
                         willChange: 'transform',
                       }
               }
-              animate={
-                isWave
-                  ? bouncing
-                    ? {
-                        scaleX: [null, 1.14, 0.94, 1.07, 1],
-                        scaleY: [null, 1.14, 0.94, 1.07, 1],
-                      }
-                    : { scaleX: 1, scaleY: 1 }
-                  : getNonWaveAnimate()
-              }
-              whileTap={{ scaleX: 0.87, scaleY: 0.87, transition: { duration: 0.08 } }}
+              animate={isWave ? { scaleX: 1, scaleY: 1 } : getNonWaveAnimate()}
+              whileTap={{ scaleX: 0.92, scaleY: 0.92, transition: { duration: 0.07, ease: 'easeOut' } }}
               transition={
-                bouncing
-                  ? { duration: 0.48, times: [0, 0.28, 0.55, 0.78, 1], ease: 'easeInOut' }
-                  : hoverEffect === 'jelly-bounce' && hovered
-                    ? {
-                        y: { type: 'spring', ...feel.spring },
-                        scaleX: { duration: 0.4, times: [0, 0.32, 0.66, 1], ease: 'easeInOut' },
-                        scaleY: { duration: 0.4, times: [0, 0.32, 0.66, 1], ease: 'easeInOut' },
-                      }
-                    : { type: 'spring', ...feel.spring }
+                hoverEffect === 'jelly-bounce' && hovered
+                  ? {
+                      y: { type: 'spring', ...feel.spring },
+                      scaleX: { duration: 0.4, times: [0, 0.32, 0.66, 1], ease: 'easeInOut' },
+                      scaleY: { duration: 0.4, times: [0, 0.32, 0.66, 1], ease: 'easeInOut' },
+                    }
+                  : { type: 'spring', ...feel.spring }
               }
               className={`relative flex items-center justify-center rounded-[26%] cursor-pointer focus:outline-none ${
-                dragOverGroup
+                dragOverKind === 'group'
                   ? 'ring-2 ring-sky-400 shadow-[0_0_22px_rgba(56,189,248,0.65)]'
-                  : ''
+                  : dragOverKind === 'app'
+                    ? 'ring-2 ring-emerald-400 shadow-[0_0_22px_rgba(52,211,153,0.7)]'
+                    : ''
               }`}
             >
-              {renderIconGraphic()}
+              <motion.div
+                className="w-full h-full flex items-center justify-center"
+                style={{ y: clickBounceY, willChange: 'transform' }}
+              >
+                {renderIconGraphic()}
+              </motion.div>
             </motion.button>
           </div>
 
@@ -566,27 +691,43 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
                   filter: 'blur(1.2px)',
                 }}
               >
-                {entry.type === 'app' && entry.iconUrl ? (
+                {(entry.type === 'app' || entry.customIcon) && entry.iconUrl ? (
                   <img
                     src={entry.iconUrl}
                     alt=""
                     draggable={false}
                     className="w-full h-full object-contain"
                   />
+                ) : entry.type === 'search' ? (
+                  <svg viewBox="0 0 64 64" className="w-[88%] h-[88%]" aria-hidden="true">
+                    <line
+                      x1="41"
+                      y1="41"
+                      x2="56"
+                      y2="56"
+                      stroke={isActive ? '#38bdf8' : '#f97316'}
+                      strokeWidth="8.2"
+                      strokeLinecap="round"
+                    />
+                    <circle
+                      cx="27.5"
+                      cy="27.5"
+                      r="18"
+                      fill="none"
+                      stroke={isActive ? '#38bdf8' : '#f97316'}
+                      strokeWidth="6.8"
+                    />
+                  </svg>
                 ) : (
                   <div
-                    className="w-[74%] h-[9px] rounded-full"
+                    className="w-[78%] h-[68%] rounded-[22%]"
                     style={{
                       background:
-                        entry.type === 'search'
-                          ? isActive
-                            ? 'rgba(56, 189, 248, 0.85)'
-                            : 'rgba(249, 115, 22, 0.82)'
-                          : entry.type === 'group'
-                            ? groupDotColor
-                            : isLight
-                              ? 'rgba(100, 116, 139, 0.45)'
-                              : 'rgba(255, 255, 255, 0.45)',
+                        entry.type === 'group' || entry.type === 'folder'
+                          ? groupDotColor
+                          : isLight
+                            ? 'rgba(100, 116, 139, 0.45)'
+                            : 'rgba(255, 255, 255, 0.45)',
                     }}
                   />
                 )}
@@ -594,9 +735,9 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
             </motion.div>
           )}
 
-          {/* Active luminous indicator pill */}
-          <div className="h-[5px] mt-[1px] flex items-center justify-center">
-            {isActive && (
+          {/* Active overlay pill OR running-app luminous dot */}
+          <div className="h-[5px] mt-[1px] flex items-center justify-center gap-0.5">
+            {isActive ? (
               <motion.div
                 layoutId="dock-active-indicator"
                 transition={{ type: 'spring', ...feel.pointerSpring }}
@@ -606,7 +747,20 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
                     : 'bg-white shadow-[0_0_10px_rgba(255,255,255,0.9)]'
                 }`}
               />
-            )}
+            ) : showRunningIndicators && runningCount > 0 ? (
+              <motion.div
+                initial={{ scale: 0, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ type: 'spring', stiffness: 460, damping: 24 }}
+                className={`h-[4px] rounded-full ${
+                  runningCount > 1 ? 'w-[10px]' : 'w-[4.5px]'
+                } ${
+                  isLight
+                    ? 'bg-sky-500/90 shadow-[0_0_6px_rgba(14,165,233,0.75)]'
+                    : 'bg-sky-300 shadow-[0_0_8px_rgba(125,211,252,0.95)]'
+                }`}
+              />
+            ) : null}
           </div>
         </motion.div>
       </div>
@@ -633,6 +787,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     dispersionStrength,
     specularIntensity,
     saturationBoost,
+    glassElasticity = 0.12,
     shelfLength,
     shelfDepth,
     shelfThickness,
@@ -646,10 +801,17 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     cornerStyle,
     baseIconSize,
     hoverEffect,
-    drawerAnimation,
+    folderIconAnimation,
     motionFeel,
+    dockLocked,
+    isDraggingDock,
+    dockOffsetX,
     showReflection,
     showTooltips,
+    showRunningIndicators,
+    runningApps,
+    showRecycleBin,
+    recycleBin,
     layoutKey,
     paused = false,
     onBoundsChange,
@@ -659,12 +821,20 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     onDockContextMenu,
     onReorder,
     onDropFiles,
+    onDropFilesOnApp,
+    onDropFilesToRecycleBin,
+    onRecycleBinClick,
+    onRecycleBinContextMenu,
     onQuickAddGroup,
     onToggleSettings,
+    onStartDockDrag,
+    onResetDockPosition,
+    onAppHoverPreview,
     registerGroupCenter,
   }) => {
     const mouseX = useMotionValue(Infinity)
     const [dragFileOverDock, setDragFileOverDock] = useState(false)
+    const [dragOverRecycleBin, setDragOverRecycleBin] = useState(false)
     const [isSortingDock, setIsSortingDock] = useState(false)
     const [hoveredTooltip, setHoveredTooltip] = useState<{ label: string; count?: number } | null>(
       null
@@ -777,17 +947,18 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
       shelfDepth,
       shelfThickness,
       shelfTilt,
+      dockOffsetX,
     ])
 
     useEffect(() => {
       onBoundsChange?.()
     }, [dockStyle, shelfLength, shelfDepth, shelfThickness, shelfTilt, onBoundsChange])
 
-    // Register resting center getter for every group
+    // Register resting center getter for every group & live local folder stack
     useEffect(() => {
       const groupIds: string[] = []
       items.forEach((entry, idx) => {
-        if (entry.type === 'group') {
+        if (entry.type === 'group' || entry.type === 'folder') {
           groupIds.push(entry.id)
           registerGroupCenter(entry.id, () => {
             const cached = restingCentersRef.current[idx]
@@ -818,6 +989,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         }
 
         if (!entry) {
+          onAppHoverPreview?.(null, 0, 0)
           hideTooltipTimerRef.current = window.setTimeout(() => {
             tooltipVisibleRef.current = false
             setHoveredTooltip(null)
@@ -832,6 +1004,12 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
           if (!tooltipVisibleRef.current) rawTooltipX.jump(relX)
           else rawTooltipX.set(relX)
         }
+        const appRunCount = entry.type === 'app' ? (runningApps[entry.id] ?? 0) : 0
+        if (entry.type === 'app' && appRunCount >= 2 && typeof centerX === 'number') {
+          onAppHoverPreview?.(entry, centerX, appRunCount)
+        } else {
+          onAppHoverPreview?.(null, 0, 0)
+        }
         tooltipVisibleRef.current = true
         setHoveredTooltip({
           label: entry.name,
@@ -841,7 +1019,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
               : undefined,
         })
       },
-      [rawTooltipX]
+      [rawTooltipX, runningApps, onAppHoverPreview]
     )
 
     const sensors = useSensors(
@@ -899,7 +1077,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
             <div className="flex items-end gap-2.5">
               {items.map((entry, idx) => {
                 const isActive =
-                  (entry.type === 'group' && entry.id === activeGroupId) ||
+                  ((entry.type === 'group' || entry.type === 'folder') && entry.id === activeGroupId) ||
                   (entry.type === 'search' && searchOpen)
 
                 return (
@@ -912,9 +1090,11 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
                     baseSize={baseIconSize}
                     waveIntensity={waveIntensity}
                     hoverEffect={hoverEffect}
-                    drawerAnimation={drawerAnimation}
+                    folderIconAnimation={folderIconAnimation}
                     motionFeel={motionFeel}
                     showReflection={showReflection}
+                    showRunningIndicators={showRunningIndicators}
+                    runningCount={runningApps[entry.id] ?? 0}
                     isSortingDock={isSortingDock}
                     isShelf={isShelf}
                     isActive={isActive}
@@ -923,6 +1103,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
                     onClick={onItemClick}
                     onContextMenu={onItemContextMenu}
                     onDropFiles={onDropFiles}
+                    onDropFilesOnApp={onDropFilesOnApp}
                     registerSlotEl={registerSlotEl}
                   />
                 )
@@ -943,9 +1124,61 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
           />
 
           <div className="flex items-center gap-1.5 self-end pb-[12px]">
+            {showRecycleBin && (
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.14, y: -4 }}
+                whileTap={{ scale: 0.9 }}
+                transition={{ type: 'spring', ...feel.spring }}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onRecycleBinClick()
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  onRecycleBinContextMenu(e)
+                }}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('Files')) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    setDragOverRecycleBin(true)
+                  }
+                }}
+                onDragLeave={() => setDragOverRecycleBin(false)}
+                onDrop={(e) => {
+                  setDragOverRecycleBin(false)
+                  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    onDropFilesToRecycleBin(e.dataTransfer.files)
+                  }
+                }}
+                title={
+                  recycleBin.itemCount > 0
+                    ? `回收站（${recycleBin.itemCount} 项，${(recycleBin.sizeBytes / 1024 / 1024).toFixed(1)} MB）· 拖入文件可移至回收站，右键清空`
+                    : '回收站（空）· 拖入文件可移至回收站'
+                }
+                style={{
+                  width: Math.min(44, Math.max(36, Math.round(baseIconSize * 0.84))),
+                  height: Math.min(44, Math.max(36, Math.round(baseIconSize * 0.84))),
+                }}
+                className={`relative rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
+                  dragOverRecycleBin ? 'bg-rose-500/25 ring-2 ring-rose-400' : ''
+                }`}
+              >
+                <RecycleBinIcon
+                  itemCount={recycleBin.itemCount}
+                  isLight={isLight}
+                  isDragOver={dragOverRecycleBin}
+                />
+              </motion.button>
+            )}
+
             <motion.button
               type="button"
-              whileHover={{ scale: 1.12, y: -2 }}
+              whileHover={{ scale: 1.15, y: -3 }}
               whileTap={{ scale: 0.9 }}
               transition={{ type: 'spring', ...feel.spring }}
               onClick={(e) => {
@@ -953,18 +1186,18 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
                 onQuickAddGroup()
               }}
               title="新建分组"
-              className={`w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
+              className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
                 isLight
-                  ? 'bg-white/55 hover:bg-white/80 text-slate-800 border border-white/70 shadow-xs'
-                  : 'bg-white/12 hover:bg-white/22 text-white/90 border border-white/18 shadow-xs'
+                  ? 'text-slate-700/85 hover:text-slate-950 hover:bg-slate-900/8'
+                  : 'text-white/80 hover:text-white hover:bg-white/12'
               }`}
             >
-              <Plus className="w-4 h-4" strokeWidth={2.2} />
+              <Plus className="w-[18px] h-[18px] drop-shadow-[0_2px_6px_rgba(0,0,0,0.4)]" strokeWidth={2.3} />
             </motion.button>
 
             <motion.button
               type="button"
-              whileHover={{ scale: 1.12, y: -2 }}
+              whileHover={{ scale: 1.15, y: -3 }}
               whileTap={{ scale: 0.9 }}
               transition={{ type: 'spring', ...feel.spring }}
               onClick={(e) => {
@@ -972,15 +1205,15 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
                 onToggleSettings()
               }}
               title="材质、动效与设置"
-              className={`w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
+              className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
                 settingsOpen
-                  ? 'bg-sky-500/92 text-white shadow-[0_0_14px_rgba(56,189,248,0.58)]'
+                  ? 'text-sky-400 bg-sky-500/18 shadow-[0_0_14px_rgba(56,189,248,0.45)]'
                   : isLight
-                    ? 'bg-white/55 hover:bg-white/80 text-slate-800 border border-white/70 shadow-xs'
-                    : 'bg-white/12 hover:bg-white/22 text-white/90 border border-white/18 shadow-xs'
+                    ? 'text-slate-700/85 hover:text-slate-950 hover:bg-slate-900/8'
+                    : 'text-white/80 hover:text-white hover:bg-white/12'
               }`}
             >
-              <SlidersHorizontal className="w-4 h-4" strokeWidth={2} />
+              <SlidersHorizontal className="w-[18px] h-[18px] drop-shadow-[0_2px_6px_rgba(0,0,0,0.4)]" strokeWidth={2.1} />
             </motion.button>
           </div>
         </motion.div>
@@ -1018,6 +1251,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         }}
         onMouseLeave={() => {
           mouseX.set(Infinity)
+          onAppHoverPreview?.(null, 0, 0)
           if (tablePoolRef.current) tablePoolRef.current.style.opacity = '0'
           if (hideTooltipTimerRef.current) {
             window.clearTimeout(hideTooltipTimerRef.current)
@@ -1029,6 +1263,20 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         onContextMenu={(e) => {
           e.preventDefault()
           onDockContextMenu(e)
+        }}
+        onPointerDown={(e) => {
+          if (dockLocked || e.button !== 0) return
+          const target = e.target as HTMLElement | null
+          if (!target) return
+          if (target.closest('button, [role="button"], input, [data-no-dock-drag]')) return
+          onStartDockDrag(e)
+        }}
+        onDoubleClick={(e) => {
+          if (dockLocked) return
+          const target = e.target as HTMLElement | null
+          if (!target) return
+          if (target.closest('button, [role="button"], input, [data-no-dock-drag]')) return
+          onResetDockPosition()
         }}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes('Files')) {
@@ -1048,7 +1296,9 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
             onDropFiles(e.dataTransfer.files, null)
           }
         }}
-        className="relative flex items-end justify-center"
+        className={`relative flex items-end justify-center ${
+          dockLocked ? '' : isDraggingDock ? 'cursor-grabbing' : 'cursor-grab'
+        }`}
       >
         {/* Single-instance spring-gliding Tooltip */}
         <AnimatePresence>
@@ -1128,9 +1378,11 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
                   dispersionStrength={dispersionStrength}
                   specularIntensity={activeShelfSpecular}
                   saturationBoost={saturationBoost}
+                  elasticity={0}
                   roundedClass="rounded-t-[18px] rounded-b-[10px]"
                   layoutKey={layoutKey}
                   paused={paused}
+                  disableSvgRefract={isWave || isDraggingDock}
                   onBoundsChange={onBoundsChange}
                   className={`w-full h-full transition-shadow duration-200 ${
                     dragFileOverDock
@@ -1215,9 +1467,11 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
             dispersionStrength={dispersionStrength}
             specularIntensity={specularIntensity}
             saturationBoost={saturationBoost}
+            elasticity={glassElasticity}
             roundedClass={roundedClass}
             layoutKey={layoutKey}
             paused={paused}
+            disableSvgRefract={isWave || isDraggingDock}
             onBoundsChange={onBoundsChange}
             allowOverflow
             className={`transition-shadow duration-200 ${

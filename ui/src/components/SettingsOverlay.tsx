@@ -26,12 +26,14 @@ import type {
 import {
   DOCK_STYLE_OPTIONS,
   DRAWER_ANIMATION_OPTIONS,
+  FOLDER_ICON_ANIMATION_OPTIONS,
   HOVER_EFFECT_OPTIONS,
   MATERIAL_OPTIONS,
   MOTION_FEEL_OPTIONS,
   getCornerRadiusClass,
   getMaterialMeta,
   getMotionFeel,
+  normalizeDrawerAnimation,
 } from '../theme/designTokens'
 import { LiquidGlassSurface } from './LiquidGlassSurface'
 
@@ -604,10 +606,10 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 )}
 
-                {/* Phone-grade Liquid Glass Series (4 Variants) */}
+                {/* Official rdev/liquid-glass-react Presets (4 Modes · 0% tint unobstructed) */}
                 <div>
                   <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                    手机级液态玻璃系列（4 款 · 点击即载入专属光学配方）
+                    liquid-glass-react 官方推荐预设（4 款 · 0% 遮挡底色纯原味）
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     {MATERIAL_OPTIONS.filter((m) => m.category === 'liquid').map((mat) => {
@@ -641,12 +643,12 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* Classic Desktop Glass Series (5 Variants) */}
+                {/* High-Frost Eye-Care Presets (2 Variants) */}
                 <div>
                   <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                    经典桌面玻璃材质（5 款）
+                    高磨砂护眼预设（2 款 · 复杂壁纸下强保文字清晰）
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     {MATERIAL_OPTIONS.filter((m) => m.category === 'classic').map((mat) => {
                       const active = settings.material === mat.id
                       return (
@@ -678,7 +680,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* Complete 6-Slider Liquid Glass Optical Fine-Tuning Panel */}
+                {/* Official liquid-glass-react Optical Fine-Tuning Panel */}
                 <div
                   className={`p-3 rounded-2xl border space-y-2.5 ${
                     isLight
@@ -688,10 +690,10 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-[12px]">
-                      液态玻璃光学参数精调（{currentMaterialMeta.name}）
+                      liquid-glass-react 官方参数精调（{currentMaterialMeta.name}）
                     </span>
                     <span className={`text-[10.5px] ${isLight ? 'text-slate-500' : 'text-white/55'}`}>
-                      拖到 0px 即纯水晶通透
+                      100% 通透 = 官方纯水滴无底色
                     </span>
                   </div>
 
@@ -699,7 +701,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     <div>
                       <div className="flex justify-between mb-1 text-[11.5px]">
                         <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
-                          磨砂度（模糊半径）
+                          磨砂雾度（blurAmount）
                         </span>
                         <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
                           {settings.blurStrength === 0 ? '0px · 极清透' : `${settings.blurStrength}px`}
@@ -722,19 +724,19 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     <div>
                       <div className="flex justify-between mb-1 text-[11.5px]">
                         <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
-                          通透度（玻璃透亮）
+                          通透度（底色透明）
                         </span>
                         <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
-                          {glassTransparencyPct}%
+                          {glassTransparencyPct >= 100 ? '100% · 纯原味' : `${glassTransparencyPct}%`}
                         </span>
                       </div>
                       <input
                         type="range"
                         min={8}
-                        max={95}
+                        max={100}
                         step={1}
                         value={glassTransparencyPct}
-                        style={sliderTrackStyle(glassTransparencyPct, 8, 95)}
+                        style={sliderTrackStyle(glassTransparencyPct, 8, 100)}
                         onChange={(e) => {
                           const pct = parseInt(e.target.value, 10)
                           onUpdateSettings({ glassOpacity: +((100 - pct) / 100).toFixed(2) })
@@ -746,7 +748,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     <div>
                       <div className="flex justify-between mb-1 text-[11.5px]">
                         <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
-                          凸镜折射（弯边弧度）
+                          折射强度（displacement）
                         </span>
                         <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
                           {settings.refractionStrength === 0 ? '关闭' : `${settings.refractionStrength}`}
@@ -755,10 +757,10 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       <input
                         type="range"
                         min={0}
-                        max={36}
-                        step={1}
+                        max={140}
+                        step={5}
                         value={settings.refractionStrength}
-                        style={sliderTrackStyle(settings.refractionStrength, 0, 36)}
+                        style={sliderTrackStyle(settings.refractionStrength, 0, 140)}
                         onChange={(e) =>
                           onUpdateSettings({ refractionStrength: parseInt(e.target.value, 10) })
                         }
@@ -769,23 +771,25 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     <div className={settings.refractionStrength > 0 ? '' : 'opacity-45'}>
                       <div className="flex justify-between mb-1 text-[11.5px]">
                         <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
-                          RGB 棱镜色散
+                          RGB 色散（aberration）
                         </span>
                         <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
-                          {settings.refractionStrength > 0 ? `${settings.dispersionStrength}%` : '需开折射'}
+                          {settings.refractionStrength > 0
+                            ? `${(Math.min(60, settings.dispersionStrength) / 10).toFixed(1)}`
+                            : '需开折射'}
                         </span>
                       </div>
                       <input
                         type="range"
                         min={0}
-                        max={100}
-                        step={2}
+                        max={60}
+                        step={5}
                         disabled={settings.refractionStrength === 0}
-                        value={settings.dispersionStrength}
+                        value={Math.min(60, settings.dispersionStrength)}
                         style={sliderTrackStyle(
-                          settings.dispersionStrength,
+                          Math.min(60, settings.dispersionStrength),
                           0,
-                          100,
+                          60,
                           settings.refractionStrength === 0
                         )}
                         onChange={(e) =>
@@ -798,21 +802,25 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     <div>
                       <div className="flex justify-between mb-1 text-[11.5px]">
                         <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
-                          高光亮边（菲涅尔）
+                          液态弹性（elasticity）
                         </span>
                         <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
-                          {settings.specularIntensity}%
+                          {(settings.glassElasticity ?? 0.12) === 0
+                            ? '关闭'
+                            : (settings.glassElasticity ?? 0.12).toFixed(2)}
                         </span>
                       </div>
                       <input
                         type="range"
                         min={0}
-                        max={150}
-                        step={5}
-                        value={settings.specularIntensity}
-                        style={sliderTrackStyle(settings.specularIntensity, 0, 150)}
+                        max={35}
+                        step={1}
+                        value={Math.round((settings.glassElasticity ?? 0.12) * 100)}
+                        style={sliderTrackStyle(Math.round((settings.glassElasticity ?? 0.12) * 100), 0, 35)}
                         onChange={(e) =>
-                          onUpdateSettings({ specularIntensity: parseInt(e.target.value, 10) })
+                          onUpdateSettings({
+                            glassElasticity: +(parseInt(e.target.value, 10) / 100).toFixed(2),
+                          })
                         }
                         className="w-full glass-slider"
                       />
@@ -821,7 +829,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     <div>
                       <div className="flex justify-between mb-1 text-[11.5px]">
                         <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
-                          色彩鲜活（透彩增艳）
+                          色彩鲜活（saturation）
                         </span>
                         <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
                           {settings.saturationBoost}%
@@ -830,10 +838,10 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       <input
                         type="range"
                         min={80}
-                        max={280}
+                        max={250}
                         step={5}
-                        value={settings.saturationBoost}
-                        style={sliderTrackStyle(settings.saturationBoost, 80, 280)}
+                        value={Math.min(250, settings.saturationBoost)}
+                        style={sliderTrackStyle(Math.min(250, settings.saturationBoost), 80, 250)}
                         onChange={(e) =>
                           onUpdateSettings({ saturationBoost: parseInt(e.target.value, 10) })
                         }
@@ -920,11 +928,11 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* Folder & Drawer animations (Full 8-pack: 4 flagship folder animations + 4 classic drawer styles) */}
+                {/* Open-source animation engines: GSAP + Flip & genie-web */}
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <span className={`font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                      文件夹展开动效（全家桶 8 款）
+                      文件夹展开动效（GSAP + Flip / genie-web 开源驱动）
                     </span>
                     <button
                       type="button"
@@ -940,17 +948,17 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     </button>
                   </div>
 
-                  {/* Flagship 4 Folder Animations */}
+                  {/* Section A: Bubble Panel Expand Animations (GSAP / Flip / genie-web) */}
                   <div
                     className={`text-[10.5px] font-semibold mb-1.5 ${
-                      isLight ? 'text-sky-700/80' : 'text-sky-300/85'
+                      isLight ? 'text-sky-700/85' : 'text-sky-300/90'
                     }`}
                   >
-                    旗舰文件夹联动（4 款 · 展开后顶部也可一键切换对比）
+                    ① 开源引擎展开动效（GSAP Flip 变形 / genie-web WebGL 神灯）
                   </div>
                   <div className="grid grid-cols-2 gap-2 mb-2.5">
-                    {DRAWER_ANIMATION_OPTIONS.filter((o) => o.category === 'folder').map((opt) => {
-                      const active = settings.drawerAnimation === opt.id
+                    {DRAWER_ANIMATION_OPTIONS.filter((o) => o.category === 'bubble').map((opt) => {
+                      const active = normalizeDrawerAnimation(settings.drawerAnimation) === opt.id
                       return (
                         <button
                           key={opt.id}
@@ -988,17 +996,17 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     })}
                   </div>
 
-                  {/* Classic 4 Bubble Drawer Animations */}
+                  {/* Special View & Fast GSAP Modes */}
                   <div
                     className={`text-[10.5px] font-semibold mb-1.5 ${
                       isLight ? 'text-slate-500' : 'text-white/50'
                     }`}
                   >
-                    经典气泡抽屉（4 款）
+                    特殊视图 / 极速展开（GSAP）
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-2 mb-3.5">
                     {DRAWER_ANIMATION_OPTIONS.filter((o) => o.category === 'classic').map((opt) => {
-                      const active = settings.drawerAnimation === opt.id
+                      const active = normalizeDrawerAnimation(settings.drawerAnimation) === opt.id
                       return (
                         <button
                           key={opt.id}
@@ -1011,6 +1019,39 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           <div className="font-semibold text-[12px]">{opt.name}</div>
                           <div
                             className={`text-[10px] mt-0.5 ${
+                              isLight ? 'text-slate-600' : 'text-white/60'
+                            }`}
+                          >
+                            {opt.desc}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* Section B: Folder Icon Animation (100% Independent Mix & Match!) */}
+                  <div
+                    className={`text-[10.5px] font-semibold mb-1.5 ${
+                      isLight ? 'text-amber-700/90' : 'text-amber-300/90'
+                    }`}
+                  >
+                    ② 文件夹图标动效（独立混搭 · 控制底座文件夹图标打开时的姿态）
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {FOLDER_ICON_ANIMATION_OPTIONS.map((opt) => {
+                      const active = (settings.folderIconAnimation ?? 'flap-3d') === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ folderIconAnimation: opt.id })}
+                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
+                            active ? activeCard : subtleCard
+                          }`}
+                        >
+                          <div className="font-semibold text-[12px]">{opt.name}</div>
+                          <div
+                            className={`text-[10px] mt-0.5 leading-snug ${
                               isLight ? 'text-slate-600' : 'text-white/60'
                             }`}
                           >
@@ -1171,11 +1212,11 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     </div>
                     <input
                       type="range"
-                      min={4}
-                      max={42}
+                      min={0}
+                      max={280}
                       step={2}
                       value={settings.bottomMargin}
-                      style={sliderTrackStyle(settings.bottomMargin, 4, 42)}
+                      style={sliderTrackStyle(settings.bottomMargin, 0, 280)}
                       onChange={(e) =>
                         onUpdateSettings({ bottomMargin: parseInt(e.target.value, 10) })
                       }
@@ -1184,7 +1225,73 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* System behavior switches */}
+                {/* Dock Dragging / Horizontal Position & Lock Card */}
+                <div
+                  className={`p-2.5 rounded-2xl border space-y-2 ${
+                    isLight
+                      ? 'border-slate-900/10 bg-white/55 text-slate-800'
+                      : 'border-white/12 bg-white/6 text-white/92'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-medium">Dock 自由移动与锁定</div>
+                      <div className={`text-[10.5px] mt-0.5 ${isLight ? 'text-slate-600' : 'text-white/55'}`}>
+                        未锁定时，直接按住 Dock 空白处可左右/上下拖动，双击空白处自动居中
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ dockOffsetX: 0, bottomMargin: 12 })}
+                        className={`px-2.5 py-1 rounded-xl text-[11px] font-medium cursor-pointer transition-colors ${
+                          isLight
+                            ? 'bg-slate-900/8 hover:bg-slate-900/14 text-slate-700'
+                            : 'bg-white/10 hover:bg-white/18 text-white/88'
+                        }`}
+                      >
+                        居中复位
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ dockLocked: !settings.dockLocked })}
+                        className={`px-2.5 py-1 rounded-xl text-[11px] font-medium cursor-pointer transition-colors ${
+                          settings.dockLocked
+                            ? 'bg-amber-500 text-white'
+                            : isLight
+                              ? 'bg-sky-500/15 hover:bg-sky-500/24 text-sky-700'
+                              : 'bg-sky-500/22 hover:bg-sky-500/32 text-sky-200'
+                        }`}
+                      >
+                        {settings.dockLocked ? '已锁定' : '可拖动'}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex justify-between mb-1 text-[11px]">
+                      <span className={isLight ? 'text-slate-600' : 'text-white/70'}>水平偏移位置</span>
+                      <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
+                        {(settings.dockOffsetX ?? 0) === 0
+                          ? '屏幕居中 (0px)'
+                          : `${(settings.dockOffsetX ?? 0) > 0 ? '+' : ''}${settings.dockOffsetX}px`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-600}
+                      max={600}
+                      step={4}
+                      value={settings.dockOffsetX ?? 0}
+                      style={sliderTrackStyle(settings.dockOffsetX ?? 0, -600, 600)}
+                      onChange={(e) =>
+                        onUpdateSettings({ dockOffsetX: parseInt(e.target.value, 10) })
+                      }
+                      className="w-full glass-slider"
+                    />
+                  </div>
+                </div>
+
+                {/* System behavior switches (6 cards in 2x3 grid) */}
                 <div className="grid grid-cols-3 gap-2">
                   {[
                     {
@@ -1194,10 +1301,33 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       onClick: () => onUpdateSettings({ autoHide: !settings.autoHide }),
                     },
                     {
-                      label: 'Alt+Space 秒搜',
+                      label: '智能全屏避让',
+                      sub: settings.autoHideFullscreen ? '游戏/视频全屏隐身' : '全屏保持显示',
+                      value: settings.autoHideFullscreen,
+                      onClick: () =>
+                        onUpdateSettings({ autoHideFullscreen: !settings.autoHideFullscreen }),
+                    },
+                    {
+                      label: '运行光点切窗口',
+                      sub: settings.showRunningIndicators ? '亮光点 · 点它切前台' : '已关闭运行状态',
+                      value: settings.showRunningIndicators,
+                      onClick: () =>
+                        onUpdateSettings({
+                          showRunningIndicators: !settings.showRunningIndicators,
+                        }),
+                    },
+                    {
+                      label: '液态玻璃回收站',
+                      sub: settings.showRecycleBin ? '右侧显示 · 拖入删除' : '已隐藏回收站',
+                      value: settings.showRecycleBin,
+                      onClick: () =>
+                        onUpdateSettings({ showRecycleBin: !settings.showRecycleBin }),
+                    },
+                    {
+                      label: 'Alt+Space 命令栏',
                       sub: settings.globalHotkeyEnabled
                         ? hotkeyRegistered
-                          ? '全局热键已激活'
+                          ? '搜软件/算术/指令'
                           : '热键被占用'
                         : '已关闭',
                       value: settings.globalHotkeyEnabled,

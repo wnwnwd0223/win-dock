@@ -135,17 +135,34 @@ public static class WallpaperService
         string outputPath = Path.Combine(assetsDir, fileName);
         string tempPath = outputPath + ".tmp";
 
+        Bitmap? scaled = null;
         try
         {
+            // Downscale high-res live captures (>1280px wide) by 0.5x -> 4x faster encode/decode/GPU blur with identical frosted glass visuals
+            Bitmap toSave = bmp;
+            if (bmp.Width > 1280)
+            {
+                int sw = Math.Max(1, bmp.Width / 2);
+                int sh = Math.Max(1, bmp.Height / 2);
+                scaled = new Bitmap(sw, sh, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+                using (var g = Graphics.FromImage(scaled))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                    g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
+                    g.DrawImage(bmp, 0, 0, sw, sh);
+                }
+                toSave = scaled;
+            }
+
             if (JpegCodec != null)
             {
                 using var encParams = new EncoderParameters(1);
-                encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 86L);
-                bmp.Save(tempPath, JpegCodec, encParams);
+                encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 82L);
+                toSave.Save(tempPath, JpegCodec, encParams);
             }
             else
             {
-                bmp.Save(tempPath, ImageFormat.Jpeg);
+                toSave.Save(tempPath, ImageFormat.Jpeg);
             }
 
             File.Move(tempPath, outputPath, overwrite: true);
@@ -157,6 +174,10 @@ public static class WallpaperService
             try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             try { if (File.Exists(outputPath)) File.Delete(outputPath); } catch { }
             return null;
+        }
+        finally
+        {
+            scaled?.Dispose();
         }
     }
 

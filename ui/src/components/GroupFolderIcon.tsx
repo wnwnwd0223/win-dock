@@ -1,5 +1,5 @@
 import React from 'react'
-import type { DockAppItem, DrawerAnimation, GroupColor } from '../types/dock'
+import type { DockAppItem, FolderIconAnimation, GroupColor } from '../types/dock'
 
 export const GROUP_COLOR_MAP: Record<
   GroupColor,
@@ -59,49 +59,52 @@ interface GroupFolderIconProps {
   color?: string
   childrenItems?: DockAppItem[]
   isOpen?: boolean
-  drawerAnimation?: DrawerAnimation
+  folderIconAnimation?: FolderIconAnimation
+  isLiveFolder?: boolean
 }
 
 /**
- * Multi-layer 3D glass folder icon synchronized with the active folder expansion choreography:
- * - flap-flyout: deep 3D front flap hinge + 3 fanned peek cards popping out of the folder mouth
- * - ios-morph: subtle liquid-anchor recession + radiant ring so it feels like the icon morphed upward
- * - macos-fan: tilted pocket opening with fanned cards echoing the curved stack above
- * - genie-funnel: glowing upward funnel aura at the folder mouth
+ * Multi-layer 3D glass folder icon with its own independent animation style (freely combinable with any bubble animation):
+ * - flap-3d: deep 3D front flap hinge + 3 fanned peek cards popping out of the folder mouth
+ * - ios-shrink: subtle liquid-anchor recession + radiant ring so it feels like the icon morphed upward
+ * - genie-beam: glowing upward funnel aura at the folder mouth
+ * - minimal: calm static icon, relies purely on the bottom active indicator pill
  * Pure GPU transform/opacity transitions only (144Hz/240Hz zero-reflow).
  */
 export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
-  ({ color = 'amber', childrenItems = [], isOpen = false, drawerAnimation = 'liquid-pop' }) => {
+  ({
+    color = 'amber',
+    childrenItems = [],
+    isOpen = false,
+    folderIconAnimation = 'flap-3d',
+    isLiveFolder = false,
+  }) => {
     const palette =
       GROUP_COLOR_MAP[(color as GroupColor) in GROUP_COLOR_MAP ? (color as GroupColor) : 'amber']
     const previews = childrenItems.slice(0, 4)
 
-    const isFlap = drawerAnimation === 'flap-flyout'
-    const isMorph = drawerAnimation === 'ios-morph'
-    const isFan = drawerAnimation === 'macos-fan'
-    const isGenie = drawerAnimation === 'genie-funnel'
+    const isFlap = folderIconAnimation === 'flap-3d'
+    const isMorph = folderIconAnimation === 'ios-shrink'
+    const isGenie = folderIconAnimation === 'genie-beam'
+    const isMinimal = folderIconAnimation === 'minimal'
 
-    // Front flap 3D hinge transform by active animation style
-    const flapTransform = !isOpen
-      ? 'translate3d(0, 0, 0) perspective(140px) rotateX(0deg)'
-      : isFlap
-        ? 'translate3d(0, 9%, 0) perspective(135px) rotateX(-44deg) scaleY(0.92)'
-        : isFan
-          ? 'translate3d(0, 7%, 0) perspective(135px) rotateX(-34deg) scaleY(0.95)'
+    // Front flap 3D hinge transform by independent folderIconAnimation
+    const flapTransform =
+      !isOpen || isMinimal
+        ? 'translate3d(0, 0, 0) perspective(140px) rotateX(0deg)'
+        : isFlap
+          ? 'translate3d(0, 9%, 0) perspective(135px) rotateX(-44deg) scaleY(0.92)'
           : isGenie
             ? 'translate3d(0, 6%, 0) perspective(135px) rotateX(-28deg)'
-            : isMorph
-              ? 'translate3d(0, 2%, 0) perspective(140px) rotateX(-12deg) scale(0.96)'
-              : 'translate3d(0, 5%, 0) perspective(130px) rotateX(-20deg)'
+            : 'translate3d(0, 2%, 0) perspective(140px) rotateX(-12deg) scale(0.96)'
 
-    // 3 inner paper/app cards tucked inside the folder pocket (inspired by react-bits Folder)
+    // 3 inner paper/app cards tucked inside the folder pocket
     const paperCards = [
       {
         key: 'left',
         item: previews[1],
         closed: 'translate3d(-4%, 6%, 0) rotate(-3deg) scale(0.86)',
         openFlap: 'translate3d(-26%, -42%, 0) rotate(-18deg) scale(0.96)',
-        openFan: 'translate3d(-16%, -36%, 0) rotate(-14deg) scale(0.92)',
         openSoft: 'translate3d(-12%, -20%, 0) rotate(-9deg) scale(0.88)',
         bg: 'rgba(241, 245, 249, 0.92)',
         delay: '35ms',
@@ -111,7 +114,6 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
         item: previews[2],
         closed: 'translate3d(4%, 6%, 0) rotate(3deg) scale(0.86)',
         openFlap: 'translate3d(26%, -40%, 0) rotate(18deg) scale(0.96)',
-        openFan: 'translate3d(20%, -40%, 0) rotate(15deg) scale(0.92)',
         openSoft: 'translate3d(12%, -18%, 0) rotate(9deg) scale(0.88)',
         bg: 'rgba(248, 250, 252, 0.95)',
         delay: '55ms',
@@ -121,7 +123,6 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
         item: previews[0],
         closed: 'translate3d(0, 4%, 0) rotate(0deg) scale(0.9)',
         openFlap: 'translate3d(0, -52%, 0) rotate(-2deg) scale(1.02)',
-        openFan: 'translate3d(6%, -48%, 0) rotate(5deg) scale(0.98)',
         openSoft: 'translate3d(0, -26%, 0) rotate(0deg) scale(0.92)',
         bg: 'rgba(255, 255, 255, 0.98)',
         delay: '15ms',
@@ -129,9 +130,8 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
     ]
 
     const getCardTransform = (c: (typeof paperCards)[number]) => {
-      if (!isOpen || isMorph) return c.closed
+      if (!isOpen || isMorph || isMinimal) return c.closed
       if (isFlap) return c.openFlap
-      if (isFan) return c.openFan
       return c.openSoft
     }
 
@@ -152,7 +152,7 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
           className="pointer-events-none absolute inset-[4%] rounded-[26%] blur-md transition-opacity duration-200"
           style={{
             background: palette.glow,
-            opacity: isOpen ? (isGenie || isMorph ? 1 : 0.85) : 0,
+            opacity: isOpen && !isMinimal ? (isGenie || isMorph ? 1 : 0.85) : 0,
           }}
         />
 
@@ -197,7 +197,7 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
                 background: card.bg,
                 boxShadow: '0 2px 5px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.9)',
                 transform: getCardTransform(card),
-                opacity: isOpen && !isMorph ? 1 : 0.72,
+                opacity: isOpen && !isMorph && !isMinimal ? 1 : 0.72,
                 transformOrigin: 'bottom center',
                 transition: `transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1) ${isOpen ? card.delay : '0ms'}, opacity 180ms ease`,
                 willChange: 'transform',
@@ -272,6 +272,19 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
           ) : (
             <div className="relative z-10 flex items-center justify-center opacity-75">
               <div className="w-[38%] h-[3px] rounded-full bg-white/80 shadow-xs" />
+            </div>
+          )}
+
+          {/* Tiny crisp hard-drive/folder sync pill for live local directory stacks */}
+          {isLiveFolder && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute right-[8%] bottom-[8%] z-20 w-[26%] h-[26%] rounded-full bg-white/92 shadow-[0_1px_4px_rgba(0,0,0,0.3)] flex items-center justify-center"
+            >
+              <div
+                className="w-[56%] h-[56%] rounded-full"
+                style={{ backgroundColor: palette.dot }}
+              />
             </div>
           )}
         </div>

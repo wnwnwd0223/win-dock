@@ -3,6 +3,7 @@ import type {
   CornerStyle,
   DockStyle,
   DrawerAnimation,
+  FolderIconAnimation,
   GlassMaterial,
   HoverEffect,
   MotionFeel,
@@ -21,6 +22,7 @@ export interface MaterialOpticalPreset {
   dispersionStrength: number
   specularIntensity: number
   saturationBoost: number
+  glassElasticity: number
 }
 
 export interface MaterialMeta {
@@ -28,6 +30,7 @@ export interface MaterialMeta {
   name: string
   tagline: string
   category: 'liquid' | 'classic'
+  liquidMode: 'standard' | 'prominent' | 'polar' | 'shader'
   swatchDark: string
   swatchLight: string
   refractKind: 'none' | 'lens' | 'prism'
@@ -42,143 +45,126 @@ export interface MaterialMeta {
 }
 
 export const MATERIAL_OPTIONS: MaterialMeta[] = [
-  // === 手机级液态玻璃系列（4 款） ===
+  // === rdev/liquid-glass-react 官方原味 4 款预设（0% 遮挡底色 · 纯清透水滴折射） ===
   {
     id: 'ios-liquid',
-    name: 'iOS 26 液态滴',
-    tagline: '凸透镜弯边 · 极透菲涅尔',
+    name: '官方默认水滴',
+    tagline: 'standard · 极透弯边 · 官网同款',
     category: 'liquid',
+    liquidMode: 'standard',
     swatchDark:
       'linear-gradient(135deg, rgba(255,255,255,0.68) 0%, rgba(56,189,248,0.34) 36%, rgba(15,23,42,0.55) 68%, rgba(255,255,255,0.48) 100%)',
     swatchLight:
       'linear-gradient(135deg, rgba(255,255,255,0.98) 0%, rgba(186,230,253,0.58) 45%, rgba(255,255,255,0.88) 100%)',
     refractKind: 'lens',
     usesFresnelRim: true,
-    usesCaustic: true,
+    usesCaustic: false,
     usesGrain: false,
     usesAurora: false,
-    blurMultiplier: 0.65,
-    saturatePercent: 215,
-    tintScale: 0.56,
+    blurMultiplier: 1,
+    saturatePercent: 140,
+    tintScale: 0,
     preset: {
-      glassOpacity: 0.28,
+      glassOpacity: 0,
       blurStrength: 6,
-      refractionStrength: 24,
-      dispersionStrength: 26,
-      specularIntensity: 115,
-      saturationBoost: 220,
+      refractionStrength: 70,
+      dispersionStrength: 20,
+      specularIntensity: 100,
+      saturationBoost: 140,
+      glassElasticity: 0.12,
     },
   },
   {
     id: 'liquid-mercury',
-    name: '水银流态镜',
-    tagline: '强镜面高光 · 液态银边',
+    name: 'Apple 凸镜高光',
+    tagline: 'prominent · 强凸边折射 · 晶钻亮框',
     category: 'liquid',
+    liquidMode: 'prominent',
     swatchDark:
       'linear-gradient(135deg, rgba(255,255,255,0.88) 0%, rgba(148,163,184,0.42) 38%, rgba(30,41,59,0.68) 72%, rgba(226,232,240,0.72) 100%)',
     swatchLight:
       'linear-gradient(135deg, rgba(255,255,255,1) 0%, rgba(203,213,225,0.62) 48%, rgba(248,250,252,0.95) 100%)',
     refractKind: 'lens',
     usesFresnelRim: true,
-    usesCaustic: true,
+    usesCaustic: false,
     usesGrain: false,
     usesAurora: false,
-    blurMultiplier: 0.78,
-    saturatePercent: 175,
-    tintScale: 0.64,
+    blurMultiplier: 1,
+    saturatePercent: 155,
+    tintScale: 0,
     preset: {
-      glassOpacity: 0.38,
-      blurStrength: 8,
-      refractionStrength: 22,
-      dispersionStrength: 16,
-      specularIntensity: 140,
-      saturationBoost: 175,
+      glassOpacity: 0,
+      blurStrength: 5,
+      refractionStrength: 85,
+      dispersionStrength: 25,
+      specularIntensity: 115,
+      saturationBoost: 155,
+      glassElasticity: 0.16,
     },
   },
   {
     id: 'liquid-prism',
-    name: '棱镜彩虹滴',
-    tagline: 'RGB 边缘色散 · 晶钻折射',
+    name: '棱镜水波折射',
+    tagline: 'polar · 径向弯曲 · 彩虹 RGB 色散',
     category: 'liquid',
+    liquidMode: 'polar',
     swatchDark:
       'linear-gradient(135deg, rgba(244,114,182,0.62) 0%, rgba(56,189,248,0.58) 48%, rgba(167,139,250,0.62) 100%)',
     swatchLight:
       'linear-gradient(135deg, rgba(251,207,232,0.88) 0%, rgba(186,230,253,0.88) 50%, rgba(221,214,254,0.88) 100%)',
     refractKind: 'prism',
     usesFresnelRim: true,
-    usesCaustic: true,
+    usesCaustic: false,
     usesGrain: false,
     usesAurora: false,
-    blurMultiplier: 0.58,
-    saturatePercent: 235,
-    tintScale: 0.52,
+    blurMultiplier: 1,
+    saturatePercent: 170,
+    tintScale: 0,
     preset: {
-      glassOpacity: 0.24,
+      glassOpacity: 0,
       blurStrength: 4,
-      refractionStrength: 28,
-      dispersionStrength: 88,
-      specularIntensity: 125,
-      saturationBoost: 245,
+      refractionStrength: 90,
+      dispersionStrength: 40,
+      specularIntensity: 110,
+      saturationBoost: 170,
+      glassElasticity: 0.14,
     },
   },
   {
     id: 'liquid-frost',
-    name: '柔雾液态镜',
-    tagline: '曲面折射 · 柔雾护眼清字',
+    name: 'SDF 拟真液态镜',
+    tagline: 'shader · 官方 SDF 数学曲面折射',
     category: 'liquid',
+    liquidMode: 'shader',
     swatchDark:
-      'linear-gradient(135deg, rgba(255,255,255,0.44) 0%, rgba(30,41,59,0.78) 55%, rgba(186,230,253,0.36) 100%)',
+      'linear-gradient(135deg, rgba(255,255,255,0.52) 0%, rgba(30,41,59,0.62) 55%, rgba(186,230,253,0.44) 100%)',
     swatchLight:
-      'linear-gradient(135deg, rgba(255,255,255,0.94) 0%, rgba(226,232,240,0.78) 55%, rgba(255,255,255,0.9) 100%)',
+      'linear-gradient(135deg, rgba(255,255,255,0.94) 0%, rgba(226,232,240,0.72) 55%, rgba(255,255,255,0.9) 100%)',
     refractKind: 'lens',
     usesFresnelRim: true,
-    usesCaustic: true,
-    usesGrain: false,
-    usesAurora: false,
-    blurMultiplier: 1.2,
-    saturatePercent: 185,
-    tintScale: 0.86,
-    preset: {
-      glassOpacity: 0.54,
-      blurStrength: 18,
-      refractionStrength: 20,
-      dispersionStrength: 18,
-      specularIntensity: 95,
-      saturationBoost: 185,
-    },
-  },
-  // === 经典桌面玻璃系列（5 款） ===
-  {
-    id: 'crystal-clear',
-    name: '晶透水晶',
-    tagline: '超低雾度 · 钻切细边',
-    category: 'classic',
-    swatchDark:
-      'linear-gradient(135deg, rgba(255,255,255,0.34), rgba(15,23,42,0.45), rgba(186,230,253,0.3))',
-    swatchLight:
-      'linear-gradient(135deg, rgba(255,255,255,0.82), rgba(224,242,254,0.48), rgba(255,255,255,0.72))',
-    refractKind: 'lens',
-    usesFresnelRim: false,
     usesCaustic: false,
     usesGrain: false,
     usesAurora: false,
-    blurMultiplier: 0.45,
-    saturatePercent: 170,
-    tintScale: 0.48,
+    blurMultiplier: 1,
+    saturatePercent: 145,
+    tintScale: 0,
     preset: {
-      glassOpacity: 0.16,
-      blurStrength: 2,
-      refractionStrength: 16,
-      dispersionStrength: 10,
+      glassOpacity: 0,
+      blurStrength: 7,
+      refractionStrength: 75,
+      dispersionStrength: 20,
       specularIntensity: 105,
-      saturationBoost: 175,
+      saturationBoost: 145,
+      glassElasticity: 0.12,
     },
   },
+  // === 高磨砂护眼预设（2 款 · 复杂壁纸下强保证文字清晰） ===
   {
     id: 'frosted-acrylic',
-    name: '磨砂亚克力',
-    tagline: 'Win11 颗粒 · 柔雾质感',
+    name: '磨砂亚克力（护眼）',
+    tagline: 'Win11 细腻磨砂 · 复杂壁纸极清文字',
     category: 'classic',
+    liquidMode: 'standard',
     swatchDark: 'linear-gradient(135deg, rgba(51,56,68,0.92), rgba(24,26,32,0.96))',
     swatchLight: 'linear-gradient(135deg, rgba(248,250,252,0.92), rgba(226,232,240,0.88))',
     refractKind: 'none',
@@ -194,15 +180,17 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
       blurStrength: 24,
       refractionStrength: 0,
       dispersionStrength: 0,
-      specularIntensity: 55,
+      specularIntensity: 60,
       saturationBoost: 135,
+      glassElasticity: 0,
     },
   },
   {
     id: 'mica-silk',
-    name: '丝绸云母',
-    tagline: '大半径晕染 · 护眼丝绒',
+    name: '丝绸云母（护眼）',
+    tagline: '大半径柔光晕染 · 温润低对比护眼',
     category: 'classic',
+    liquidMode: 'standard',
     swatchDark:
       'linear-gradient(135deg, rgba(39,46,66,0.92), rgba(24,28,42,0.95), rgba(49,46,72,0.9))',
     swatchLight:
@@ -213,65 +201,16 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
     usesGrain: false,
     usesAurora: false,
     blurMultiplier: 2.1,
-    saturatePercent: 215,
+    saturatePercent: 190,
     tintScale: 1.15,
     preset: {
       glassOpacity: 0.72,
       blurStrength: 34,
       refractionStrength: 0,
       dispersionStrength: 0,
-      specularIntensity: 45,
-      saturationBoost: 215,
-    },
-  },
-  {
-    id: 'aurora-prism',
-    name: '极光棱镜',
-    tagline: '流光幻彩 · 呼吸极光',
-    category: 'classic',
-    swatchDark:
-      'linear-gradient(135deg, rgba(56,189,248,0.6), rgba(139,92,246,0.58), rgba(244,114,182,0.48))',
-    swatchLight:
-      'linear-gradient(135deg, rgba(186,230,253,0.88), rgba(221,214,254,0.86), rgba(251,207,232,0.85))',
-    refractKind: 'prism',
-    usesFresnelRim: true,
-    usesCaustic: false,
-    usesGrain: false,
-    usesAurora: true,
-    blurMultiplier: 1.0,
-    saturatePercent: 205,
-    tintScale: 0.78,
-    preset: {
-      glassOpacity: 0.44,
-      blurStrength: 12,
-      refractionStrength: 20,
-      dispersionStrength: 62,
-      specularIntensity: 110,
-      saturationBoost: 210,
-    },
-  },
-  {
-    id: 'obsidian-ceramic',
-    name: '曜石 / 冰瓷',
-    tagline: '温润高对比 · 极清文字',
-    category: 'classic',
-    swatchDark: 'linear-gradient(145deg, rgba(36,38,44,0.96), rgba(12,13,16,0.98))',
-    swatchLight: 'linear-gradient(145deg, rgba(255,255,255,0.98), rgba(236,240,246,0.95))',
-    refractKind: 'none',
-    usesFresnelRim: false,
-    usesCaustic: false,
-    usesGrain: false,
-    usesAurora: false,
-    blurMultiplier: 0.9,
-    saturatePercent: 115,
-    tintScale: 1.45,
-    preset: {
-      glassOpacity: 0.88,
-      blurStrength: 12,
-      refractionStrength: 0,
-      dispersionStrength: 0,
-      specularIntensity: 40,
-      saturationBoost: 115,
+      specularIntensity: 50,
+      saturationBoost: 190,
+      glassElasticity: 0,
     },
   },
 ]
@@ -299,82 +238,156 @@ export const HOVER_EFFECT_OPTIONS: HoverEffectMeta[] = [
   { id: 'minimal-scale', name: '克制微缩放', desc: '简洁干脆的轻度呼吸放大' },
 ]
 
-export interface DrawerAnimationMeta {
-  id: DrawerAnimation
+export interface FolderIconAnimationMeta {
+  id: FolderIconAnimation
   name: string
   shortName: string
   desc: string
-  category: 'folder' | 'classic'
+}
+
+export const FOLDER_ICON_ANIMATION_OPTIONS: FolderIconAnimationMeta[] = [
+  {
+    id: 'flap-3d',
+    name: '3D 翻盖吐卡',
+    shortName: '3D 翻盖',
+    desc: '文件夹前盖 3D 掀开，内部 3 张预览卡片扇形弹出',
+  },
+  {
+    id: 'ios-shrink',
+    name: '液态柔缩光晕',
+    shortName: '液态柔缩',
+    desc: '图标轻柔微缩并点亮柔光，像融进上方气泡框',
+  },
+  {
+    id: 'genie-beam',
+    name: '神灯漏斗光束',
+    shortName: '漏斗光束',
+    desc: '开口微倾并向上升起柔光漏斗光柱',
+  },
+  {
+    id: 'minimal',
+    name: '简约静默',
+    shortName: '静默',
+    desc: '图标保持沉稳不动，仅点亮底部状态指示条',
+  },
+]
+
+export function getFolderIconAnimationMeta(id: FolderIconAnimation): FolderIconAnimationMeta {
+  return (
+    FOLDER_ICON_ANIMATION_OPTIONS.find((f) => f.id === id) ?? FOLDER_ICON_ANIMATION_OPTIONS[0]
+  )
+}
+
+export type ActiveDrawerAnimation =
+  | 'gsap-flip'
+  | 'genie-webgl'
+  | 'gsap-elastic'
+  | 'gsap-ribbon'
+  | 'gsap-3d-flip'
+  | 'macos-fan'
+  | 'gsap-snappy'
+
+export function normalizeDrawerAnimation(id: DrawerAnimation | string | undefined): ActiveDrawerAnimation {
+  switch (id) {
+    case 'gsap-flip':
+    case 'ios-morph':
+    case 'liquid-pop':
+      return 'gsap-flip'
+    case 'genie-webgl':
+    case 'genie-snapdom':
+    case 'genie-funnel':
+      return 'genie-webgl'
+    case 'gsap-elastic':
+    case 'bubble-jelly':
+      return 'gsap-elastic'
+    case 'gsap-ribbon':
+    case 'bubble-ribbon':
+      return 'gsap-ribbon'
+    case 'gsap-3d-flip':
+    case 'bubble-unfold':
+    case 'flap-flyout':
+      return 'gsap-3d-flip'
+    case 'macos-fan':
+      return 'macos-fan'
+    case 'gsap-snappy':
+    case 'snappy-fade':
+    case 'smooth-slide':
+    case 'blur-bloom':
+    case 'bubble-float':
+      return 'gsap-snappy'
+    default:
+      return 'gsap-flip'
+  }
+}
+
+export interface DrawerAnimationMeta {
+  id: ActiveDrawerAnimation
+  name: string
+  shortName: string
+  desc: string
+  category: 'bubble' | 'classic'
   badge?: string
 }
 
 export const DRAWER_ANIMATION_OPTIONS: DrawerAnimationMeta[] = [
-  // === 旗舰文件夹展开全家桶（4 款） ===
+  // === 开源引擎驱动 · 气泡框展开动效（5 款） ===
   {
-    id: 'ios-morph',
-    name: 'iOS 液态变身',
-    shortName: 'iOS 变身',
-    desc: '文件夹无缝放大成液态玻璃面板，收起缩回图标',
-    category: 'folder',
-    badge: '新',
+    id: 'gsap-flip',
+    name: 'GSAP Flip 液态展开',
+    shortName: 'GSAP Flip',
+    desc: 'gsap/Flip 插件 · 从图标位置无缝形变展开',
+    category: 'bubble',
+    badge: '推荐',
   },
   {
-    id: 'flap-flyout',
-    name: '3D 翻盖吐卡',
-    shortName: '3D 翻盖',
-    desc: '前盖 3D 掀开吐出卡片 · 图标从开口放射落位',
-    category: 'folder',
-    badge: '新',
+    id: 'genie-webgl',
+    name: 'WebGL 真·神灯效果',
+    shortName: 'WebGL 神灯',
+    desc: 'genie-web 网格变形 · <4ms 极速液态对齐与无缝交接',
+    category: 'bubble',
+    badge: 'WebGL',
   },
+  {
+    id: 'gsap-elastic',
+    name: 'GSAP 弹性果冻',
+    shortName: 'GSAP 果冻',
+    desc: 'GSAP 弹性曲线 + 居中错峰涌出',
+    category: 'bubble',
+  },
+  {
+    id: 'gsap-ribbon',
+    name: 'GSAP 丝带舒展',
+    shortName: 'GSAP 丝带',
+    desc: 'GSAP Expo 极速横向展开 · 图标波浪入场',
+    category: 'bubble',
+  },
+  {
+    id: 'gsap-3d-flip',
+    name: 'GSAP 3D 翻折',
+    shortName: 'GSAP 3D',
+    desc: 'GSAP 3D 透视翻转立起 · 立体纵深感',
+    category: 'bubble',
+  },
+  // === 特殊视图 & 极速模式（2 款） ===
   {
     id: 'macos-fan',
-    name: 'macOS 弧形折扇',
+    name: 'GSAP 弧形折扇',
     shortName: '弧形折扇',
-    desc: '经典 Stacks 弧线扇形甩出 · 支持一键切网格',
-    category: 'folder',
-    badge: '新',
-  },
-  {
-    id: 'genie-funnel',
-    name: '神灯漏斗涌出',
-    shortName: '神灯漏斗',
-    desc: '从文件夹窄口透视吹胀展开 · 关闭漏斗吸回',
-    category: 'folder',
-    badge: '新',
-  },
-  // === 经典气泡抽屉动效（4 款） ===
-  {
-    id: 'liquid-pop',
-    name: '液态涌出',
-    shortName: '液态涌出',
-    desc: '从分组图标位置弹性生长',
+    desc: 'GSAP 驱动的经典 macOS Stacks 弧线扇形展开',
     category: 'classic',
   },
   {
-    id: 'smooth-slide',
-    name: '波浪滑升',
-    shortName: '波浪滑升',
-    desc: '平滑上滑 · 图标依次浮现',
-    category: 'classic',
-  },
-  {
-    id: 'blur-bloom',
-    name: '柔焦绽放',
-    shortName: '柔焦绽放',
-    desc: '柔光景深淡入，极富层次',
-    category: 'classic',
-  },
-  {
-    id: 'snappy-fade',
-    name: '极速闪现',
+    id: 'gsap-snappy',
+    name: 'GSAP 极速闪现',
     shortName: '极速闪现',
-    desc: '零拖泥带水，极致效率',
+    desc: 'GSAP Power3 零拖泥带水，极致效率',
     category: 'classic',
   },
 ]
 
 export function getDrawerAnimationMeta(id: DrawerAnimation): DrawerAnimationMeta {
-  return DRAWER_ANIMATION_OPTIONS.find((d) => d.id === id) ?? DRAWER_ANIMATION_OPTIONS[0]
+  const normalized = normalizeDrawerAnimation(id)
+  return DRAWER_ANIMATION_OPTIONS.find((d) => d.id === normalized) ?? DRAWER_ANIMATION_OPTIONS[0]
 }
 
 export interface MotionFeelMeta {

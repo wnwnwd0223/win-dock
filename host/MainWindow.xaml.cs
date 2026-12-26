@@ -34,6 +34,9 @@ public partial class MainWindow : Window
     private readonly string _configPath;
     private readonly uint _currentPid = (uint)Environment.ProcessId;
     private readonly SemaphoreSlim _liveCaptureGate = new(1, 1);
+    private long _fullCaptureUntilTick;
+    private LiveBackdropService? _liveBackdropService;
+    private int _livePushPending;
 
     private DockConfig _config = new();
     private IntPtr _hwnd = IntPtr.Zero;
@@ -65,6 +68,12 @@ public partial class MainWindow : Window
     private bool _isClosing = false;
 
     private DispatcherTimer? _hitTestTimer;
+    private DispatcherTimer? _systemStateTimer;
+    private IntPtr _lastExternalForegroundHwnd = IntPtr.Zero;
+    private bool _isFullscreenActive = false;
+    private string _lastRunningSig = "";
+    private long _lastRecycleCount = -1;
+    private long _lastRecycleBytes = -1;
     private WinForms.NotifyIcon? _trayIcon;
     private WinForms.ContextMenuStrip? _trayMenu;
     private WinForms.ToolStripMenuItem? _trayAutoStartItem;
@@ -161,6 +170,7 @@ public partial class MainWindow : Window
         {
             if (_isClosing) return;
             UpdateActualWindowPixelRect();
+            UpdateLiveCaptureRegionFromState();
             RefreshWallpaperAssetAsync(pushEvent: true);
         });
     }
@@ -176,9 +186,14 @@ public partial class MainWindow : Window
         bool webOk = await InitializeWebViewAsync();
         if (!webOk) return;
 
+        UpdateActualWindowPixelRect();
+        _liveBackdropService = new LiveBackdropService(OnLiveBackdropFrameReady);
+
         // Register global hotkey only after WebView2 + HitTest loop are ready
         StartHitTestLoop();
+        StartSystemStateLoop();
         SyncGlobalHotkey();
+        SyncLiveBackdropStreaming(_config.Settings.BackdropMode == "live");
     }
 
     private void SyncLiveDisplayAffinity(bool enableLive)
@@ -196,6 +211,118 @@ public partial class MainWindow : Window
             Win32Interop.SetWindowDisplayAffinity(_hwnd, Win32Interop.WDA_NONE);
             _liveAffinityActive = false;
         }
+    }
+
+    private void SyncLiveBackdropStreaming(bool enableLive)
+    {
+        if (_isClosing) return;
+        if (!enableLive)
+        {
+            _liveBackdropService?.Stop();
+            SyncLiveDisplayAffinity(false);
+            return;
+        }
+
+        SyncLiveDisplayAffinity(true);
+        if (!_liveAffinityActive) return;
+
+        UpdateActualWindowPixelRect();
+        var (cx, cy, cw, ch) = ComputeDesiredLiveCaptureRegionPx();
+        _liveBackdropService?.Start(cx, cy, cw, ch);
+    }
+
+    private (int x, int y, int w, int h) ComputeDesiredLiveCaptureRegionPx()
+    {
+        // After an overlay asked for a full-window frame, hold the full region until the overlay's rects are registered,
+        // otherwise a rect sync in between shrinks DXGI back to the Dock strip and the bubble gets a non-covering frame for ~1s.
+        if (Environment.TickCount64 < _fullCaptureUntilTick)
+        {
+            return (_winLeftPx, _winTopPx, _winWidthPx, _winHeightPx);
+        }
+
+        // When any overlay/drawer/settings/preview is open, capture full window for instant coverage
+        if (_hasOpenOverlay || _interactiveRects.Count == 0 || _winWidthPx <= 0 || _winHeightPx <= 0)
+        {
+            return (_winLeftPx, _winTopPx, _winWidthPx, _winHeightPx);
+        }
+
+        double minX = double.MaxValue;
+        double minY = double.MaxValue;
+        double maxX = double.MinValue;
+        double maxY = double.MinValue;
+        foreach (var r in _interactiveRects)
+        {
+            if (r.Width <= 0 || r.Height <= 0) continue;
+            if (r.X < minX) minX = r.X;
+            if (r.Y < minY) minY = r.Y;
+            if (r.X + r.Width > maxX) maxX = r.X + r.Width;
+            if (r.Y + r.Height > maxY) maxY = r.Y + r.Height;
+        }
+
+        if (minX >= maxX || minY >= maxY)
+        {
+            return (_winLeftPx, _winTopPx, _winWidthPx, _winHeightPx);
+        }
+
+        // Quantize to 32px CSS grid + 64px safety margin so icon wave hover never thrashes DXGI zone updates
+        const double pad = 64.0;
+        const double quant = 32.0;
+        double winWdip = _winWidthPx / Math.Max(0.5, _dpiX);
+        double winHdip = _winHeightPx / Math.Max(0.5, _dpiY);
+
+        double qLeft = Math.Max(0, Math.Floor((minX - pad) / quant) * quant);
+        double qTop = Math.Max(0, Math.Floor((minY - pad) / quant) * quant);
+        double qRight = Math.Min(winWdip, Math.Ceiling((maxX + pad) / quant) * quant);
+        double qBottom = Math.Min(winHdip, Math.Ceiling((maxY + pad) / quant) * quant);
+
+        int pxLeft = _winLeftPx + Math.Clamp((int)Math.Floor(qLeft * _dpiX), 0, Math.Max(0, _winWidthPx - 16));
+        int pxTop = _winTopPx + Math.Clamp((int)Math.Floor(qTop * _dpiY), 0, Math.Max(0, _winHeightPx - 16));
+        int pxRight = _winLeftPx + Math.Clamp((int)Math.Ceiling(qRight * _dpiX), pxLeft - _winLeftPx + 16, _winWidthPx);
+        int pxBottom = _winTopPx + Math.Clamp((int)Math.Ceiling(qBottom * _dpiY), pxTop - _winTopPx + 16, _winHeightPx);
+
+        return (pxLeft, pxTop, Math.Max(16, pxRight - pxLeft), Math.Max(16, pxBottom - pxTop));
+    }
+
+    private void UpdateLiveCaptureRegionFromState()
+    {
+        if (_config.Settings.BackdropMode != "live" || _liveBackdropService == null || !_liveBackdropService.IsRunning)
+            return;
+        var (cx, cy, cw, ch) = ComputeDesiredLiveCaptureRegionPx();
+        _liveBackdropService.UpdateRegion(cx, cy, cw, ch);
+    }
+
+    private object? BuildCaptureRectPayload(LiveFrameMeta? meta)
+    {
+        if (meta == null) return null;
+        double dx = Math.Max(0.5, _dpiX);
+        double dy = Math.Max(0.5, _dpiY);
+        return new
+        {
+            x = (meta.Value.ScreenX - _winLeftPx) / dx,
+            y = (meta.Value.ScreenY - _winTopPx) / dy,
+            width = meta.Value.WidthPx / dx,
+            height = meta.Value.HeightPx / dy
+        };
+    }
+
+    private void OnLiveBackdropFrameReady(LiveFrameMeta meta)
+    {
+        if (_isClosing || _config.Settings.BackdropMode != "live") return;
+        if (Interlocked.Exchange(ref _livePushPending, 1) == 1) return;
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            Interlocked.Exchange(ref _livePushPending, 0);
+            if (_isClosing || _config.Settings.BackdropMode != "live") return;
+            var latestMeta = _liveBackdropService?.GetLatestFrameMeta() ?? meta;
+            SendEvent("backdropUpdated", new
+            {
+                backdropUrl = $"https://glassdock.live/frame.jpg?v={latestMeta.Seq}",
+                mode = "live",
+                viewport = GetViewportMetrics(),
+                captureRect = BuildCaptureRectPayload(latestMeta)
+            });
+        });
     }
 
     private void SyncGlobalHotkey()
@@ -262,7 +389,16 @@ public partial class MainWindow : Window
             {
                 if (_isClosing) return;
                 PositionWindowOnPrimaryScreen();
-                SendEvent("backdropUpdated", new { backdropUrl = _wallpaperUrl, viewport = GetViewportMetrics() });
+                if (_config.Settings.BackdropMode == "live")
+                {
+                    UpdateLiveCaptureRegionFromState();
+                    _liveBackdropService?.RequestFreshFrame();
+                    SendEvent("backdropUpdated", new { viewport = GetViewportMetrics() });
+                }
+                else
+                {
+                    SendEvent("backdropUpdated", new { backdropUrl = _wallpaperUrl, viewport = GetViewportMetrics() });
+                }
             });
         }
         return IntPtr.Zero;
@@ -284,7 +420,8 @@ public partial class MainWindow : Window
         _screenHeightPx = bounds.Height;
         _workBottomPx = workArea.Bottom;
 
-        double targetHeightDip = Math.Min(660, (workArea.Height / _dpiY) * 0.8);
+        double workHeightDip = workArea.Height / _dpiY;
+        double targetHeightDip = Math.Min(workHeightDip, Math.Max(740, workHeightDip * 0.88));
         double workWidthDip = workArea.Width / _dpiX;
         double workLeftDip = workArea.Left / _dpiX;
         double workBottomDip = workArea.Bottom / _dpiY;
@@ -343,7 +480,7 @@ public partial class MainWindow : Window
                         viewport = GetViewportMetrics()
                     });
                 }
-                else if (pushEvent && !string.IsNullOrEmpty(_wallpaperUrl))
+                else if (pushEvent && !string.IsNullOrEmpty(_wallpaperUrl) && _config.Settings.BackdropMode != "live")
                 {
                     SendEvent("backdropUpdated", new
                     {
@@ -385,6 +522,47 @@ public partial class MainWindow : Window
                 "glassdock.assets",
                 _assetsDir,
                 CoreWebView2HostResourceAccessKind.Allow);
+
+            // Serve real-time DXGI live backdrop frames straight from RAM (<0.3ms, zero disk I/O)
+            core.AddWebResourceRequestedFilter(
+                "https://glassdock.live/*",
+                CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += (_, reqArgs) =>
+            {
+                if (!reqArgs.Request.Uri.StartsWith("https://glassdock.live/", StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                byte[]? bytes = null;
+                bool hasExplicitSeq = false;
+                var vIdx = reqArgs.Request.Uri.IndexOf("v=", StringComparison.Ordinal);
+                if (vIdx >= 0 && long.TryParse(reqArgs.Request.Uri.AsSpan(vIdx + 2), out long reqSeq))
+                {
+                    hasExplicitSeq = true;
+                    bytes = _liveBackdropService?.GetFrameBytesBySeq(reqSeq);
+                }
+                else
+                {
+                    bytes = _liveBackdropService?.GetLatestFrameBytes();
+                }
+                if (bytes == null || bytes.Length == 0)
+                {
+                    // When a specific seq has already been evicted from the ring buffer, return 404 instead of
+                    // serving a newer frame with a different captureRect (which causes stretched/misaligned backdrops).
+                    reqArgs.Response = core.Environment.CreateWebResourceResponse(
+                        Stream.Null,
+                        404,
+                        hasExplicitSeq ? "Frame Evicted" : "Not Found",
+                        "Cache-Control: no-store");
+                    return;
+                }
+
+                var ms = new MemoryStream(bytes, writable: false);
+                reqArgs.Response = core.Environment.CreateWebResourceResponse(
+                    ms,
+                    200,
+                    "OK",
+                    "Content-Type: image/jpeg\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *");
+            };
 
             core.WebMessageReceived += Core_WebMessageReceived;
 
@@ -456,6 +634,13 @@ public partial class MainWindow : Window
             {
                 case "getInitState":
                     UpdateActualWindowPixelRect();
+                    var initRecycle = SystemDesktopHelper.QueryRecycleBin();
+                    _lastRecycleCount = initRecycle.ItemCount;
+                    _lastRecycleBytes = initRecycle.SizeBytes;
+                    uint initWebPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
+                    var initSnap = SystemDesktopHelper.SnapshotRunningApps(_currentPid, initWebPid);
+                    var initRunningMap = BuildRunningDockMap(initSnap);
+                    _lastRunningSig = SerializeRunningSig(initRunningMap);
                     SendResponse(reqId, new
                     {
                         config = _config,
@@ -463,7 +648,11 @@ public partial class MainWindow : Window
                         viewport = GetViewportMetrics(),
                         autoStart = IsAutoStartEnabled(),
                         systemLight = Win32Interop.IsSystemLightTheme(),
-                        hotkeyRegistered = _hotkeyRegistered
+                        hotkeyRegistered = _hotkeyRegistered,
+                        recycleBin = new { itemCount = initRecycle.ItemCount, sizeBytes = initRecycle.SizeBytes },
+                        knownFolders = SystemDesktopHelper.GetKnownFolders(),
+                        runningApps = initRunningMap,
+                        fullscreen = _isFullscreenActive
                     });
                     break;
 
@@ -475,16 +664,18 @@ public partial class MainWindow : Window
                         updated.Settings ??= new DockSettings();
                         updated.Items ??= new List<DockEntry>();
                         updated.Settings.IconSize = Math.Clamp(updated.Settings.IconSize, 32, 72);
-                        updated.Settings.BottomMargin = Math.Clamp(updated.Settings.BottomMargin, 0, 80);
-                        updated.Settings.GlassOpacity = Math.Clamp(updated.Settings.GlassOpacity, 0.16, 0.95);
+                        updated.Settings.BottomMargin = Math.Clamp(updated.Settings.BottomMargin, 0, 280);
+                        updated.Settings.DockOffsetX = Math.Clamp(updated.Settings.DockOffsetX, -2400, 2400);
+                        updated.Settings.GlassOpacity = Math.Clamp(updated.Settings.GlassOpacity, 0.0, 0.95);
                         updated.Settings.BlurStrength = Math.Clamp(updated.Settings.BlurStrength, 0, 48);
-                        updated.Settings.RefractionStrength = Math.Clamp(updated.Settings.RefractionStrength, 0, 32);
+                        updated.Settings.RefractionStrength = Math.Clamp(updated.Settings.RefractionStrength, 0, 140);
+                        updated.Settings.GlassElasticity = Math.Clamp(updated.Settings.GlassElasticity, 0.0, 0.35);
 
                         bool prevAutoHide = _config.Settings.AutoHide;
                         _config = updated;
                         ConfigStore.Save(_configPath, _config);
                         SyncGlobalHotkey();
-                        SyncLiveDisplayAffinity(_config.Settings.BackdropMode == "live");
+                        SyncLiveBackdropStreaming(_config.Settings.BackdropMode == "live");
 
                         if (prevAutoHide && !_config.Settings.AutoHide && _edgeTriggered)
                         {
@@ -507,12 +698,85 @@ public partial class MainWindow : Window
                         var parsed = rectsNode.Deserialize<List<InteractiveRect>>(JsonOpts);
                         if (parsed != null) _interactiveRects = parsed;
                     }
+                    UpdateLiveCaptureRegionFromState();
                     break;
 
                 case "launch":
                     string? launchPath = node["payload"]?["path"]?.GetValue<string>();
+                    bool forceNew = node["payload"]?["forceNew"]?.GetValue<bool>() ?? false;
+                    if (!forceNew && _config.Settings.ShowRunningIndicators && !string.IsNullOrWhiteSpace(launchPath))
+                    {
+                        uint webPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
+                        var snap = SystemDesktopHelper.SnapshotRunningApps(_currentPid, webPid);
+                        var (handled, action) = SystemDesktopHelper.TryActivateOrToggleApp(
+                            launchPath,
+                            snap,
+                            _lastExternalForegroundHwnd);
+                        if (handled)
+                        {
+                            if (action == "minimized") _lastExternalForegroundHwnd = IntPtr.Zero;
+                            SendResponse(reqId, new { ok = true, action });
+                            break;
+                        }
+                    }
                     bool launched = ShellHelper.LaunchItem(launchPath ?? "");
-                    SendResponse(reqId, new { ok = launched });
+                    SendResponse(reqId, new { ok = launched, action = "launched" });
+                    break;
+
+                case "listAppWindows":
+                    string? listWinPath = node["payload"]?["path"]?.GetValue<string>();
+                    string? listWinReqId = reqId;
+                    uint listWinWebPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
+                    IntPtr snapFg = _lastExternalForegroundHwnd;
+                    _ = Task.Run(() =>
+                    {
+                        var snap = SystemDesktopHelper.SnapshotRunningApps(_currentPid, listWinWebPid);
+                        var windows = !string.IsNullOrWhiteSpace(listWinPath)
+                            ? SystemDesktopHelper.ListAppWindows(listWinPath, snap, snapFg)
+                            : new List<AppWindowInfo>();
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (_isClosing) return;
+                            SendResponse(listWinReqId, new { windows });
+                        });
+                    });
+                    break;
+
+                case "activateWindow":
+                    long actHwndVal = node["payload"]?["hwnd"]?.GetValue<long>() ?? 0;
+                    bool toggleMin = node["payload"]?["toggleMinimize"]?.GetValue<bool>() ?? true;
+                    IntPtr actHwnd = new IntPtr(actHwndVal);
+                    string actResult = SystemDesktopHelper.ActivateOrToggleWindow(
+                        actHwnd,
+                        _lastExternalForegroundHwnd,
+                        toggleMin);
+                    if (actResult == "minimized")
+                    {
+                        _lastExternalForegroundHwnd = IntPtr.Zero;
+                    }
+                    else if (actResult == "activated")
+                    {
+                        _lastExternalForegroundHwnd = actHwnd;
+                    }
+                    SendResponse(reqId, new { ok = actResult != "missing", action = actResult });
+                    break;
+
+                case "minimizeWindow":
+                    long minHwndVal = node["payload"]?["hwnd"]?.GetValue<long>() ?? 0;
+                    IntPtr minHwnd = new IntPtr(minHwndVal);
+                    bool minOk = SystemDesktopHelper.MinimizeWindow(minHwnd);
+                    if (minOk && _lastExternalForegroundHwnd == minHwnd)
+                        _lastExternalForegroundHwnd = IntPtr.Zero;
+                    SendResponse(reqId, new { ok = minOk });
+                    break;
+
+                case "closeWindow":
+                    long clsHwndVal = node["payload"]?["hwnd"]?.GetValue<long>() ?? 0;
+                    IntPtr clsHwnd = new IntPtr(clsHwndVal);
+                    bool clsOk = SystemDesktopHelper.CloseWindow(clsHwnd);
+                    if (clsOk && _lastExternalForegroundHwnd == clsHwnd)
+                        _lastExternalForegroundHwnd = IntPtr.Zero;
+                    SendResponse(reqId, new { ok = clsOk });
                     break;
 
                 case "openLocation":
@@ -565,12 +829,125 @@ public partial class MainWindow : Window
                             }
                         }
                     }
+                    string? dropAction = node["payload"]?["dropAction"]?.GetValue<string>();
                     string? targetGroupId = node["payload"]?["targetGroupId"]?.GetValue<string>();
+                    string? targetAppPath = node["payload"]?["targetAppPath"]?.GetValue<string>();
                     string? dropReqId = reqId;
+
+                    if (dropAction == "openWithApp" && !string.IsNullOrWhiteSpace(targetAppPath))
+                    {
+                        bool okOpen = SystemDesktopHelper.LaunchAppWithFiles(targetAppPath, droppedPaths);
+                        SendEvent("filesOpenedWithApp", new { ok = okOpen, count = droppedPaths.Count });
+                        SendResponse(dropReqId, new { ok = okOpen, count = droppedPaths.Count });
+                        break;
+                    }
+                    if (dropAction == "recycle")
+                    {
+                        RunStaTask(() =>
+                        {
+                            int moved = SystemDesktopHelper.MovePathsToRecycleBin(droppedPaths);
+                            var rb = SystemDesktopHelper.QueryRecycleBin();
+                            Dispatcher.BeginInvoke(() =>
+                            {
+                                if (_isClosing) return;
+                                _lastRecycleCount = rb.ItemCount;
+                                _lastRecycleBytes = rb.SizeBytes;
+                                SendEvent("recycleBinChanged", new { itemCount = rb.ItemCount, sizeBytes = rb.SizeBytes });
+                                SendEvent("filesRecycled", new { count = moved });
+                                SendResponse(dropReqId, new { ok = moved > 0, count = moved });
+                            });
+                        });
+                        break;
+                    }
+
                     RunBuildAppItemsOnStaThread(droppedPaths, builtItems =>
                     {
                         SendEvent("filesDropped", new { targetGroupId, items = builtItems });
                         SendResponse(dropReqId, new { items = builtItems });
+                    });
+                    break;
+
+                case "listFolder":
+                    string? folderPath = node["payload"]?["path"]?.GetValue<string>();
+                    string folderSort = node["payload"]?["sortBy"]?.GetValue<string>() ?? "modified";
+                    int folderLimit = node["payload"]?["limit"]?.GetValue<int>() ?? 40;
+                    string? listFolderReqId = reqId;
+                    RunStaTask(() =>
+                    {
+                        var (exists, totalCount, entries) = SystemDesktopHelper.ListFolderEntries(
+                            folderPath ?? "",
+                            _iconsDir,
+                            folderSort,
+                            folderLimit);
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (_isClosing) return;
+                            SendResponse(listFolderReqId, new { exists, totalCount, items = entries });
+                        });
+                    });
+                    break;
+
+                case "openRecycleBin":
+                    SystemDesktopHelper.OpenRecycleBin();
+                    SendResponse(reqId, new { ok = true });
+                    break;
+
+                case "emptyRecycleBin":
+                    string? emptyRbReqId = reqId;
+                    RunStaTask(() =>
+                    {
+                        bool okEmpty = SystemDesktopHelper.EmptyRecycleBin();
+                        var rb = SystemDesktopHelper.QueryRecycleBin();
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (_isClosing) return;
+                            _lastRecycleCount = rb.ItemCount;
+                            _lastRecycleBytes = rb.SizeBytes;
+                            SendEvent("recycleBinChanged", new { itemCount = rb.ItemCount, sizeBytes = rb.SizeBytes });
+                            SendResponse(emptyRbReqId, new { ok = okEmpty, itemCount = rb.ItemCount, sizeBytes = rb.SizeBytes });
+                        });
+                    });
+                    break;
+
+                case "runSystemCommand":
+                    string? sysCmd = node["payload"]?["command"]?.GetValue<string>();
+                    string? sysCmdReqId = reqId;
+                    if (sysCmd == "emptyRecycleBin")
+                    {
+                        RunStaTask(() =>
+                        {
+                            bool okCmd = SystemDesktopHelper.EmptyRecycleBin();
+                            var rb = SystemDesktopHelper.QueryRecycleBin();
+                            Dispatcher.BeginInvoke(() =>
+                            {
+                                if (_isClosing) return;
+                                _lastRecycleCount = rb.ItemCount;
+                                _lastRecycleBytes = rb.SizeBytes;
+                                SendEvent("recycleBinChanged", new { itemCount = rb.ItemCount, sizeBytes = rb.SizeBytes });
+                                SendResponse(sysCmdReqId, new { ok = okCmd });
+                            });
+                        });
+                    }
+                    else
+                    {
+                        bool okCmd = SystemDesktopHelper.RunSystemCommand(sysCmd ?? "");
+                        SendResponse(sysCmdReqId, new { ok = okCmd });
+                    }
+                    break;
+
+                case "pickCustomIcon":
+                    string? pickIconReqId = reqId;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_isClosing) return;
+                        string? picked = PickCustomIconWithDialog();
+                        if (string.IsNullOrWhiteSpace(picked))
+                        {
+                            SendResponse(pickIconReqId, new { iconUrl = "" });
+                            return;
+                        }
+                        string? imported = SystemDesktopHelper.ImportCustomIconToCache(picked, _iconsDir);
+                        SendResponse(pickIconReqId, new { iconUrl = imported ?? "" });
                     });
                     break;
 
@@ -580,7 +957,8 @@ public partial class MainWindow : Window
 
                 case "refreshBackdrop":
                     string mode = node["payload"]?["mode"]?.GetValue<string>() ?? "wallpaper";
-                    _ = HandleRefreshBackdropAsync(reqId, mode);
+                    bool fullWindow = node["payload"]?["fullWindow"]?.GetValue<bool>() ?? false;
+                    _ = HandleRefreshBackdropAsync(reqId, mode, fullWindow);
                     break;
 
                 case "setAutoStart":
@@ -694,12 +1072,12 @@ public partial class MainWindow : Window
         });
     }
 
-    private async Task HandleRefreshBackdropAsync(string? reqId, string mode)
+    private async Task HandleRefreshBackdropAsync(string? reqId, string mode, bool fullWindow = false)
     {
         UpdateActualWindowPixelRect();
         if (mode != "live")
         {
-            SyncLiveDisplayAffinity(false);
+            SyncLiveBackdropStreaming(false);
             RefreshWallpaperAssetAsync(pushEvent: false, reqId: reqId);
             return;
         }
@@ -709,7 +1087,7 @@ public partial class MainWindow : Window
         {
             if (_isClosing) return;
             bool newlyEnabled = !_liveAffinityActive;
-            SyncLiveDisplayAffinity(true);
+            SyncLiveBackdropStreaming(true);
 
             if (!_liveAffinityActive)
             {
@@ -717,7 +1095,6 @@ public partial class MainWindow : Window
                 return;
             }
 
-            // Wait 2 DWM composition frames after enabling WDA_EXCLUDEFROMCAPTURE so GlassDock itself is completely excluded
             if (newlyEnabled)
             {
                 await Task.Run(() =>
@@ -729,24 +1106,45 @@ public partial class MainWindow : Window
 
             if (_isClosing) return;
             UpdateActualWindowPixelRect();
-            int x = _winLeftPx, y = _winTopPx, w = _winWidthPx, h = _winHeightPx;
-            var metrics = GetViewportMetrics();
 
-            string? liveUrl = await Task.Run(() =>
+            // When opening a drawer/overlay, immediately expand DXGI capture to full window and wait for that full frame
+            // so the drawer & Genie animation never sample the narrow Dock strip or jump twice!
+            long startSeq = _liveBackdropService?.CurrentFrameSeq ?? 0;
+            if (fullWindow)
             {
-                using var bmp = WallpaperService.CaptureScreenBitmap(x, y, w, h);
-                return bmp != null ? WallpaperService.SaveLiveBitmapAsset(bmp, _assetsDir) : null;
-            });
-
-            if (!_isClosing)
-            {
-                SendResponse(reqId, new
-                {
-                    backdropUrl = liveUrl ?? _wallpaperUrl,
-                    mode = "live",
-                    viewport = metrics
-                });
+                _fullCaptureUntilTick = Environment.TickCount64 + 2500;
+                _liveBackdropService?.UpdateRegion(_winLeftPx, _winTopPx, _winWidthPx, _winHeightPx);
+                _liveBackdropService?.RequestFreshFrame();
             }
+            else
+            {
+                UpdateLiveCaptureRegionFromState();
+            }
+
+            for (int wait = 0; wait < 45; wait++)
+            {
+                var meta = _liveBackdropService?.GetLatestFrameMeta();
+                bool hasBytes = _liveBackdropService?.GetLatestFrameBytes() != null;
+                bool isFresh = !fullWindow || (meta != null && meta.Value.Seq > startSeq);
+                bool matchesSize = !fullWindow || (meta != null && meta.Value.HeightPx >= _winHeightPx - 32 && meta.Value.WidthPx >= _winWidthPx - 32);
+                if (hasBytes && matchesSize && isFresh) break;
+                await Task.Delay(18);
+            }
+
+            if (_isClosing) return;
+            var metrics = GetViewportMetrics();
+            var latestMeta = _liveBackdropService?.GetLatestFrameMeta();
+            long seq = latestMeta?.Seq ?? 0;
+
+            string? liveUrl = seq > 0 ? $"https://glassdock.live/frame.jpg?v={seq}" : _wallpaperUrl;
+
+            SendResponse(reqId, new
+            {
+                backdropUrl = liveUrl,
+                mode = "live",
+                viewport = metrics,
+                captureRect = BuildCaptureRectPayload(latestMeta)
+            });
         }
         finally
         {
@@ -822,6 +1220,125 @@ public partial class MainWindow : Window
         }
     }
 
+    private string? PickCustomIconWithDialog()
+    {
+        _isDialogOpen = true;
+        bool prevTopmost = Topmost;
+        Topmost = false;
+        try
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "选择自定义图标图片",
+                Multiselect = false,
+                Filter = "图片与图标 (*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp)|*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp"
+            };
+            return dlg.ShowDialog(this) == true ? dlg.FileName : null;
+        }
+        finally
+        {
+            Topmost = prevTopmost;
+            _isDialogOpen = false;
+        }
+    }
+
+    private Dictionary<string, int> BuildRunningDockMap(RunningWindowSnapshot snap)
+    {
+        var map = new Dictionary<string, int>();
+        if (_config?.Items == null) return map;
+        foreach (var entry in _config.Items)
+        {
+            if (entry.Type == "app" && !string.IsNullOrWhiteSpace(entry.Path))
+            {
+                string? exe = SystemDesktopHelper.ResolveExecutableKey(entry.Path);
+                if (!string.IsNullOrEmpty(exe) && snap.CountsByExe.TryGetValue(exe, out int cnt) && cnt > 0)
+                {
+                    map[entry.Id] = cnt;
+                }
+            }
+            else if (entry.Type == "group" && entry.Children != null)
+            {
+                int groupRunning = 0;
+                foreach (var child in entry.Children)
+                {
+                    string? exe = SystemDesktopHelper.ResolveExecutableKey(child.Path);
+                    if (!string.IsNullOrEmpty(exe) && snap.CountsByExe.TryGetValue(exe, out int cnt) && cnt > 0)
+                    {
+                        map[child.Id] = cnt;
+                        groupRunning += cnt;
+                    }
+                }
+                if (groupRunning > 0)
+                {
+                    map[entry.Id] = groupRunning;
+                }
+            }
+        }
+        return map;
+    }
+
+    private static string SerializeRunningSig(Dictionary<string, int> map)
+    {
+        if (map.Count == 0) return "";
+        var keys = new List<string>(map.Keys);
+        keys.Sort(StringComparer.Ordinal);
+        return string.Join(";", keys.ConvertAll(k => $"{k}:{map[k]}"));
+    }
+
+    private void StartSystemStateLoop()
+    {
+        _systemStateTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(850)
+        };
+        _systemStateTimer.Tick += (_, _) =>
+        {
+            if (_isClosing || _hwnd == IntPtr.Zero || !IsVisible) return;
+            uint webPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
+
+            // 1. Fullscreen auto-avoidance
+            bool nextFs = _config.Settings.AutoHideFullscreen &&
+                          !_isDialogOpen &&
+                          SystemDesktopHelper.IsFullscreenForegroundActive(_hwnd, _currentPid, webPid);
+            if (nextFs != _isFullscreenActive)
+            {
+                _isFullscreenActive = nextFs;
+                SendEvent("fullscreenChanged", new { active = _isFullscreenActive });
+            }
+
+            // 2. Running app indicators
+            if (_config.Settings.ShowRunningIndicators)
+            {
+                var snap = SystemDesktopHelper.SnapshotRunningApps(_currentPid, webPid);
+                var runningMap = BuildRunningDockMap(snap);
+                string sig = SerializeRunningSig(runningMap);
+                if (sig != _lastRunningSig)
+                {
+                    _lastRunningSig = sig;
+                    SendEvent("runningAppsChanged", new { apps = runningMap });
+                }
+            }
+            else if (!string.IsNullOrEmpty(_lastRunningSig))
+            {
+                _lastRunningSig = "";
+                SendEvent("runningAppsChanged", new { apps = new Dictionary<string, int>() });
+            }
+
+            // 3. Recycle bin status
+            if (_config.Settings.ShowRecycleBin)
+            {
+                var rb = SystemDesktopHelper.QueryRecycleBin();
+                if (rb.ItemCount != _lastRecycleCount || rb.SizeBytes != _lastRecycleBytes)
+                {
+                    _lastRecycleCount = rb.ItemCount;
+                    _lastRecycleBytes = rb.SizeBytes;
+                    SendEvent("recycleBinChanged", new { itemCount = rb.ItemCount, sizeBytes = rb.SizeBytes });
+                }
+            }
+        };
+        _systemStateTimer.Start();
+    }
+
     private object GetViewportMetrics()
     {
         return new
@@ -866,6 +1383,16 @@ public partial class MainWindow : Window
         _hitTestTimer.Tick += (_, _) =>
         {
             if (_isClosing || _hwnd == IntPtr.Zero || !IsVisible) return;
+
+            // Continuously remember the last active non-Dock foreground window so clicking a Dock icon
+            // (which briefly activates WebView2) still knows whether to minimize that app!
+            uint curWebPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
+            IntPtr extFg = SystemDesktopHelper.GetExternalForegroundWindow(_hwnd, _currentPid, curWebPid);
+            if (extFg != IntPtr.Zero)
+            {
+                _lastExternalForegroundHwnd = extFg;
+            }
+
             if (!Win32Interop.GetCursorPos(out var pt)) return;
 
             bool isMouseDown = Win32Interop.IsMouseButtonDown();
@@ -938,44 +1465,34 @@ public partial class MainWindow : Window
                 }
             }
 
-            if (!_isDialogOpen && _hasOpenOverlay && isMouseDown && !_wasMouseDown && !insideInteractive &&
-                Environment.TickCount64 > _clickThroughGraceUntil)
+            bool inGracePeriod = Environment.TickCount64 <= _clickThroughGraceUntil;
+            bool shouldBlockClickThrough = _isDialogOpen || insideInteractive || _draggingInside || inGracePeriod;
+
+            if (!_isDialogOpen && _hasOpenOverlay && isMouseDown && !_wasMouseDown && !insideInteractive)
             {
-                if (!IsPointOverOwnOrWebViewWindow(pt))
+                if (!IsPointOverTrayMenu(pt))
                 {
                     SendEvent("outsideClick", new { });
                 }
             }
             _wasMouseDown = isMouseDown;
 
-            bool inGracePeriod = Environment.TickCount64 <= _clickThroughGraceUntil;
-            bool shouldBlockClickThrough = _isDialogOpen || insideInteractive || _draggingInside || inGracePeriod;
             SetClickThroughCached(!shouldBlockClickThrough);
         };
         _hitTestTimer.Start();
     }
 
-    private bool IsPointOverOwnOrWebViewWindow(Win32Interop.POINT pt)
+    private bool IsPointOverTrayMenu(Win32Interop.POINT pt)
     {
         try
         {
-            IntPtr target = Win32Interop.WindowFromPoint(pt);
-            if (target == IntPtr.Zero) return false;
-
-            Win32Interop.GetWindowThreadProcessId(target, out uint pid);
-            if (pid == _currentPid) return true;
-
-            if (WebView.CoreWebView2 != null && pid == WebView.CoreWebView2.BrowserProcessId)
-                return true;
-
-            IntPtr rootOwner = Win32Interop.GetAncestor(target, Win32Interop.GA_ROOTOWNER);
-            IntPtr root = Win32Interop.GetAncestor(target, Win32Interop.GA_ROOT);
-            return rootOwner == _hwnd || root == _hwnd;
+            if (_trayMenu != null && _trayMenu.Visible)
+            {
+                return _trayMenu.Bounds.Contains(pt.X, pt.Y);
+            }
         }
-        catch
-        {
-            return false;
-        }
+        catch { }
+        return false;
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
@@ -1137,6 +1654,7 @@ public partial class MainWindow : Window
 
         _isClosing = true;
         _hitTestTimer?.Stop();
+        _systemStateTimer?.Stop();
         if (_hotkeyRegistered && _hwnd != IntPtr.Zero)
         {
             Win32Interop.UnregisterHotKey(_hwnd, HotkeySearchId);
@@ -1154,6 +1672,8 @@ public partial class MainWindow : Window
         }
         _trayMenu?.Dispose();
         _trayMenu = null;
+        _liveBackdropService?.Dispose();
+        _liveBackdropService = null;
         WebView?.Dispose();
         _liveCaptureGate.Dispose();
     }

@@ -1,41 +1,59 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { arrayMove } from '@dnd-kit/sortable'
 import {
   ArrowDownToLine,
   ArrowRightLeft,
+  Download,
   ExternalLink,
   FilePlus2,
   FolderOpen,
   FolderPlus,
+  ImagePlus,
+  Lock,
+  Minus,
+  Move,
   Pencil,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Unlock,
 } from 'lucide-react'
 import type {
+  AppWindowInfo,
+  CaptureRect,
   DockAppItem,
   DockConfig,
   DockEntry,
   DockSettings,
   GroupColor,
   InteractiveRect,
+  KnownFolders,
+  RecycleBinState,
+  SystemCommandId,
   ViewportMetrics,
 } from './types/dock'
 import { DEFAULT_SETTINGS, hostBridge } from './bridge/hostBridge'
 import { getMotionFeel, resolveColorMode } from './theme/designTokens'
 import {
-  LiquidGlassFilterDefs,
   LiquidGlassSurface,
   getUntransformedViewportRect,
+  publishDecodedBackdrop,
 } from './components/LiquidGlassSurface'
 import { DockBar } from './components/DockBar'
 import { GroupDrawer } from './components/GroupDrawer'
 import { SearchOverlay } from './components/SearchOverlay'
-import { SettingsOverlay } from './components/SettingsOverlay'
-import { ScanImportOverlay } from './components/ScanImportOverlay'
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu'
+import { WindowPreviewPopover } from './components/WindowPreviewPopover'
+
+const SettingsOverlay = lazy(() =>
+  import('./components/SettingsOverlay').then((m) => ({ default: m.SettingsOverlay }))
+)
+const ScanImportOverlay = lazy(() =>
+  import('./components/ScanImportOverlay').then((m) => ({ default: m.ScanImportOverlay }))
+)
 
 interface ContextMenuState {
   x: number
@@ -68,7 +86,26 @@ export default function App() {
   const [renameDraft, setRenameDraft] = useState('')
   const [edgeHovered, setEdgeHovered] = useState(false)
   const [dockHovered, setDockHovered] = useState(false)
+  const [fullscreenActive, setFullscreenActive] = useState(false)
+  const [runningApps, setRunningApps] = useState<Record<string, number>>({})
+  const [recycleBin, setRecycleBin] = useState<RecycleBinState>({ itemCount: 0, sizeBytes: 0 })
+  const [knownFolders, setKnownFolders] = useState<KnownFolders | null>(null)
+  const [liveFolderCache, setLiveFolderCache] = useState<
+    Record<string, { items: DockAppItem[]; totalCount: number }>
+  >({})
+  const [liveFolderLoadingId, setLiveFolderLoadingId] = useState<string | null>(null)
   const [toastText, setToastText] = useState<string | null>(null)
+  const [windowPreview, setWindowPreview] = useState<{
+    entry: DockEntry
+    anchorX: number
+    windows: AppWindowInfo[]
+    loading: boolean
+  } | null>(null)
+  const [dockDragPos, setDockDragPos] = useState<{
+    offsetX: number
+    bottomMargin: number
+    snappedCenter: boolean
+  } | null>(null)
 
   const toastTimerRef = useRef<number | null>(null)
   const leaveHideTimerRef = useRef<number | null>(null)
@@ -105,12 +142,18 @@ export default function App() {
   const scanRef = useRef<HTMLDivElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const renameRef = useRef<HTMLDivElement | null>(null)
+  const windowPreviewRef = useRef<HTMLDivElement | null>(null)
+  const previewOpenTimerRef = useRef<number | null>(null)
+  const previewCloseTimerRef = useRef<number | null>(null)
+  const previewReqSeqRef = useRef<number>(0)
   const groupCenterMap = useRef<Map<string, () => number>>(new Map())
   const replayTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     return () => {
       if (replayTimerRef.current) window.clearTimeout(replayTimerRef.current)
+      if (previewOpenTimerRef.current) window.clearTimeout(previewOpenTimerRef.current)
+      if (previewCloseTimerRef.current) window.clearTimeout(previewCloseTimerRef.current)
     }
   }, [])
 
@@ -176,6 +219,10 @@ export default function App() {
       setAutoStart(init.autoStart)
       setSystemLight(Boolean(init.systemLight))
       setHotkeyRegistered(init.hotkeyRegistered ?? true)
+      if (init.recycleBin) setRecycleBin(init.recycleBin)
+      if (init.knownFolders) setKnownFolders(init.knownFolders)
+      if (init.runningApps) setRunningApps(init.runningApps)
+      if (typeof init.fullscreen === 'boolean') setFullscreenActive(init.fullscreen)
     })
   }, [])
 
@@ -186,6 +233,15 @@ export default function App() {
     setScanTargetGroupId(undefined)
     setContextMenu(null)
     setRenameModal(null)
+    setWindowPreview(null)
+    if (previewOpenTimerRef.current) {
+      window.clearTimeout(previewOpenTimerRef.current)
+      previewOpenTimerRef.current = null
+    }
+    if (previewCloseTimerRef.current) {
+      window.clearTimeout(previewCloseTimerRef.current)
+      previewCloseTimerRef.current = null
+    }
   }, [])
 
   const appendItemsToTarget = useCallback(
@@ -236,13 +292,96 @@ export default function App() {
     [persistConfig, showToast]
   )
 
+  const latestBackdropDecodeIdRef = useRef(0)
+  const latestAppliedDecodeIdRef = useRef(0)
+  const latestPublishedLiveSeqRef = useRef(0)
+  const groupSwitchTokenRef = useRef(0)
+
+  const commitDecodedBackdrop = useCallback(
+    (url: string, nextViewport?: ViewportMetrics | null, nextCaptureRect?: CaptureRect | null): Promise<void> => {
+      const reqId = ++latestBackdropDecodeIdRef.current
+      const isLiveStreamUrl = url.startsWith('https://glassdock.live/')
+      const seqMatch = isLiveStreamUrl ? /[?&]v=(\d+)/.exec(url) : null
+      const liveSeq = seqMatch ? Number(seqMatch[1]) : 0
+      return new Promise<void>((resolve) => {
+        const img = new Image()
+        img.crossOrigin = 'anonymous'
+        img.decoding = 'async'
+        const apply = () => {
+          // Reject torn pairs: a live frame must have the same aspect ratio as the rect it is tagged with, and live frames without a rect are never usable
+          if (isLiveStreamUrl) {
+            const ok =
+              nextCaptureRect &&
+              img.naturalWidth > 0 &&
+              img.naturalHeight > 0 &&
+              Math.abs(img.naturalWidth / img.naturalHeight - nextCaptureRect.width / nextCaptureRect.height) /
+                (nextCaptureRect.width / nextCaptureRect.height) <
+                0.03
+            if (!ok) {
+              resolve()
+              return
+            }
+            // Reject out-of-order older live frames (allow restart wrap if seq drops sharply by > 50)
+            const prevSeq = latestPublishedLiveSeqRef.current
+            if (liveSeq > 0 && prevSeq > 0 && liveSeq < prevSeq && prevSeq - liveSeq < 50) {
+              resolve()
+              return
+            }
+          }
+          // Apply monotonically so an awaiting full-window refresh is never dropped just because a newer stream frame started decoding
+          if (reqId > latestAppliedDecodeIdRef.current) {
+            latestAppliedDecodeIdRef.current = reqId
+            if (isLiveStreamUrl && liveSeq > 0) {
+              latestPublishedLiveSeqRef.current = liveSeq
+            } else if (!isLiveStreamUrl) {
+              latestPublishedLiveSeqRef.current = 0
+            }
+            publishDecodedBackdrop(img, url, nextCaptureRect ?? null)
+            // Keep backdropUrl state strictly for the static wallpaper (never pin a transient live ?v=1 URL in React state or the hidden <img> cache!)
+            if (!isLiveStreamUrl) {
+              setBackdropUrl(url)
+            }
+            if (nextViewport) {
+              setViewport((prev) =>
+                prev &&
+                prev.screenWidth === nextViewport.screenWidth &&
+                prev.screenHeight === nextViewport.screenHeight &&
+                prev.winLeft === nextViewport.winLeft &&
+                prev.winTop === nextViewport.winTop &&
+                prev.winWidth === nextViewport.winWidth &&
+                prev.winHeight === nextViewport.winHeight &&
+                prev.dpiScale === nextViewport.dpiScale
+                  ? prev
+                  : nextViewport
+              )
+            }
+          }
+          resolve()
+        }
+        img.onload = () => {
+          if (typeof img.decode === 'function') {
+            img.decode().catch(() => {}).finally(apply)
+          } else {
+            apply()
+          }
+        }
+        img.onerror = () => resolve()
+        img.src = url
+      })
+    },
+    []
+  )
+
   const maybeRefreshLiveBackdrop = useCallback(async () => {
     if (config?.settings.backdropMode === 'live') {
-      const res = await hostBridge.refreshBackdrop('live')
-      if (res.backdropUrl) setBackdropUrl(res.backdropUrl)
-      if (res.viewport) setViewport(res.viewport)
+      const res = await hostBridge.refreshBackdrop('live', true)
+      if (res.backdropUrl) {
+        await commitDecodedBackdrop(res.backdropUrl, res.viewport ?? null, res.captureRect ?? null)
+      } else if (res.viewport) {
+        setViewport(res.viewport)
+      }
     }
-  }, [config?.settings.backdropMode])
+  }, [config?.settings.backdropMode, commitDecodedBackdrop])
 
   // Native host events
   useEffect(() => {
@@ -258,8 +397,17 @@ export default function App() {
       setEdgeHovered(Boolean(payload?.active))
     })
     const offBackdrop = hostBridge.on('backdropUpdated', (payload) => {
-      if (payload?.backdropUrl) setBackdropUrl(payload.backdropUrl)
-      if (payload?.viewport) setViewport(payload.viewport)
+      if (payload?.backdropUrl) {
+        const curMode = latestStateRef.current.config?.settings.backdropMode
+        const isLiveUrl = String(payload.backdropUrl).startsWith('https://glassdock.live/')
+        if (curMode === 'live' && !isLiveUrl) {
+          if (payload?.viewport) setViewport(payload.viewport)
+          return
+        }
+        commitDecodedBackdrop(payload.backdropUrl, payload.viewport ?? null, payload.captureRect ?? null)
+      } else if (payload?.viewport) {
+        setViewport(payload.viewport)
+      }
     })
     const offSysTheme = hostBridge.on('systemThemeChanged', (payload) => {
       setSystemLight(Boolean(payload?.systemLight))
@@ -278,6 +426,39 @@ export default function App() {
         return !prev
       })
     })
+    const offFullscreen = hostBridge.on('fullscreenChanged', (payload) => {
+      const active = Boolean(payload?.active)
+      setFullscreenActive(active)
+      if (active) {
+        setActiveGroupId(null)
+        setContextMenu(null)
+      }
+    })
+    const offRunning = hostBridge.on('runningAppsChanged', (payload) => {
+      if (payload?.apps && typeof payload.apps === 'object') {
+        setRunningApps(payload.apps as Record<string, number>)
+      }
+    })
+    const offRecycle = hostBridge.on('recycleBinChanged', (payload) => {
+      if (payload && typeof payload.itemCount === 'number') {
+        setRecycleBin({
+          itemCount: payload.itemCount,
+          sizeBytes: typeof payload.sizeBytes === 'number' ? payload.sizeBytes : 0,
+        })
+      }
+    })
+    const offOpenedWith = hostBridge.on('filesOpenedWithApp', (payload) => {
+      if (payload?.ok) {
+        showToast(`已用目标程序打开 ${payload.count ?? 1} 个文件`)
+      } else {
+        showToast('无法使用该程序打开所拖入的文件')
+      }
+    })
+    const offRecycled = hostBridge.on('filesRecycled', (payload) => {
+      if (payload?.count > 0) {
+        showToast(`已将 ${payload.count} 个项目移入回收站`)
+      }
+    })
 
     return () => {
       offDrop()
@@ -287,8 +468,13 @@ export default function App() {
       offSysTheme()
       offAutoStart()
       offToggleSearch()
+      offFullscreen()
+      offRunning()
+      offRecycle()
+      offOpenedWith()
+      offRecycled()
     }
-  }, [appendItemsToTarget, closeAllOverlays, maybeRefreshLiveBackdrop])
+  }, [appendItemsToTarget, closeAllOverlays, commitDecodedBackdrop, maybeRefreshLiveBackdrop, showToast])
 
   // Capture-phase global pointerdown closes ContextMenu even when child buttons stopPropagation
   useEffect(() => {
@@ -300,6 +486,28 @@ export default function App() {
     window.addEventListener('pointerdown', onPointerDown, true)
     return () => window.removeEventListener('pointerdown', onPointerDown, true)
   }, [contextMenu])
+
+  // Close open folder / overlays when clicking any blank area inside WebView (including Dock padding & empty shelf space)
+  useEffect(() => {
+    if (!activeGroupId && !searchOpen && !settingsOpen && scanTargetGroupId === undefined) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null
+      if (!target) return
+      if (drawerRef.current?.contains(target)) return
+      if (addMenuRef.current?.contains(target)) return
+      if (searchRef.current?.contains(target)) return
+      if (settingsRef.current?.contains(target)) return
+      if (scanRef.current?.contains(target)) return
+      if (menuRef.current?.contains(target)) return
+      if (renameRef.current?.contains(target)) return
+      if (windowPreviewRef.current?.contains(target)) return
+      // Let Dock icon/utility buttons handle their own toggle/switch clicks without double-toggling
+      if (dockRef.current?.contains(target) && target.closest('button, [role="button"]')) return
+      closeAllOverlays()
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => window.removeEventListener('pointerdown', onPointerDown, true)
+  }, [activeGroupId, searchOpen, settingsOpen, scanTargetGroupId, closeAllOverlays])
 
   // Keyboard Escape + prevent accidental browser file navigation on drop
   useEffect(() => {
@@ -356,11 +564,13 @@ export default function App() {
       settingsOpen ||
       scanTargetGroupId !== undefined ||
       contextMenu ||
-      renameModal
+      renameModal ||
+      windowPreview
   )
 
   const isDockHidden = Boolean(
-    config?.settings.autoHide && !edgeHovered && !dockHovered && !hasOpenOverlay
+    (config?.settings.autoHide && !edgeHovered && !dockHovered && !hasOpenOverlay) ||
+      (config?.settings.autoHideFullscreen && fullscreenActive && !hasOpenOverlay)
   )
 
   const pushInteractiveRectsNow = useCallback(() => {
@@ -404,6 +614,9 @@ export default function App() {
     }
     if (st.contextMenu) addUntransformedEl(menuRef.current, 4, 4, 4)
     if (st.renameModal) addUntransformedEl(renameRef.current, 4, 4, 4)
+    if (!activeOverlay && windowPreviewRef.current) {
+      addUntransformedEl(windowPreviewRef.current, 8, 8, 24)
+    }
 
     const sig = `${hasOpenOverlay ? 1 : 0}|${rects
       .map((r) => `${r.x},${r.y},${r.width},${r.height}`)
@@ -444,24 +657,69 @@ export default function App() {
     scanTargetGroupId,
     contextMenu,
     renameModal,
+    windowPreview,
     config?.items.length,
     config?.settings.iconSize,
     config?.settings.bottomMargin,
+    config?.settings.dockOffsetX,
     config?.settings.drawerAnimation,
+    config?.settings.showRecycleBin,
+    fullscreenActive,
+    dockDragPos,
   ])
 
+  const refreshLiveFolder = useCallback(
+    async (folderEntry: DockEntry, overrideSort?: 'modified' | 'name') => {
+      if (!folderEntry.path) return
+      setLiveFolderLoadingId(folderEntry.id)
+      const sort = overrideSort ?? folderEntry.folderSort ?? 'modified'
+      const res = await hostBridge.listFolder(folderEntry.path, sort, 40)
+      setLiveFolderLoadingId((prev) => (prev === folderEntry.id ? null : prev))
+      if (!res.exists) {
+        showToast(`目录不存在：${folderEntry.path}`)
+        return
+      }
+      setLiveFolderCache((prev) => ({
+        ...prev,
+        [folderEntry.id]: { items: res.items ?? [], totalCount: res.totalCount ?? 0 },
+      }))
+      // Keep top 4 previews synced on the Dock folder icon without extra disk churn if unchanged
+      const top4 = (res.items ?? []).slice(0, 4)
+      setConfig((prev) => {
+        if (!prev) return prev
+        return {
+          ...prev,
+          items: prev.items.map((i) =>
+            i.id === folderEntry.id ? { ...i, children: top4 } : i
+          ),
+        }
+      })
+    },
+    [showToast]
+  )
+
   const handleLaunch = useCallback(
-    async (name: string, path: string) => {
-      const res = await hostBridge.launch(path)
+    async (
+      name: string,
+      path: string,
+      forceNew = false
+    ): Promise<'activated' | 'minimized' | 'launched' | undefined> => {
+      const res = await hostBridge.launch(path, forceNew)
       if (!res.ok) {
         showToast(`无法打开「${name}」，请检查路径是否存在`)
+        return undefined
       }
+      return res.action ?? 'launched'
     },
     [showToast]
   )
 
   const handleDockItemClick = useCallback(
-    async (entry: DockEntry, restingCenterX: number) => {
+    async (
+      entry: DockEntry,
+      restingCenterX: number,
+      shiftKey: boolean
+    ): Promise<'activated' | 'minimized' | 'launched' | void> => {
       if (replayTimerRef.current) {
         window.clearTimeout(replayTimerRef.current)
         replayTimerRef.current = null
@@ -469,16 +727,24 @@ export default function App() {
       const st = latestStateRef.current
       setContextMenu(null)
       setRenameModal(null)
-      if (entry.type === 'group') {
+      setWindowPreview(null)
+      cancelPreviewTimers()
+      if (entry.type === 'group' || entry.type === 'folder') {
         setSearchOpen(false)
         setSettingsOpen(false)
         setScanTargetGroupId(undefined)
         if (st.activeGroupId === entry.id) {
+          groupSwitchTokenRef.current += 1
           setActiveGroupId(null)
         } else {
+          const switchToken = ++groupSwitchTokenRef.current
           await maybeRefreshLiveBackdrop()
+          if (groupSwitchTokenRef.current !== switchToken) return
           updateAnchorForGroup(entry.id, restingCenterX)
           setActiveGroupId(entry.id)
+          if (entry.type === 'folder') {
+            refreshLiveFolder(entry)
+          }
         }
       } else if (entry.type === 'search') {
         setActiveGroupId(null)
@@ -487,10 +753,64 @@ export default function App() {
         if (!st.searchOpen) await maybeRefreshLiveBackdrop()
         setSearchOpen((v) => !v)
       } else if (entry.type === 'app') {
-        await handleLaunch(entry.name, entry.path)
+        if (st.activeGroupId) setActiveGroupId(null)
+        setWindowPreview(null)
+        return await handleLaunch(entry.name, entry.path, shiftKey)
       }
     },
-    [handleLaunch, maybeRefreshLiveBackdrop, updateAnchorForGroup]
+    [handleLaunch, maybeRefreshLiveBackdrop, refreshLiveFolder, updateAnchorForGroup]
+  )
+
+  const cancelPreviewTimers = useCallback(() => {
+    if (previewOpenTimerRef.current) {
+      window.clearTimeout(previewOpenTimerRef.current)
+      previewOpenTimerRef.current = null
+    }
+    if (previewCloseTimerRef.current) {
+      window.clearTimeout(previewCloseTimerRef.current)
+      previewCloseTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleHideWindowPreview = useCallback(() => {
+    if (previewOpenTimerRef.current) {
+      window.clearTimeout(previewOpenTimerRef.current)
+      previewOpenTimerRef.current = null
+    }
+    if (previewCloseTimerRef.current) window.clearTimeout(previewCloseTimerRef.current)
+    previewCloseTimerRef.current = window.setTimeout(() => {
+      previewCloseTimerRef.current = null
+      setWindowPreview(null)
+    }, 240)
+  }, [])
+
+  const handleAppHoverPreview = useCallback(
+    (entry: DockEntry | null, centerX: number, runningCount: number) => {
+      const st = latestStateRef.current
+      if (!entry || runningCount < 2 || st.activeGroupId || st.searchOpen || st.settingsOpen || st.scanTargetGroupId !== undefined || st.contextMenu) {
+        scheduleHideWindowPreview()
+        return
+      }
+      cancelPreviewTimers()
+      previewOpenTimerRef.current = window.setTimeout(async () => {
+        previewOpenTimerRef.current = null
+        const seq = ++previewReqSeqRef.current
+        setWindowPreview((prev) =>
+          prev && prev.entry.id === entry.id
+            ? { ...prev, anchorX: centerX }
+            : { entry, anchorX: centerX, windows: [], loading: true }
+        )
+        const res = await hostBridge.listAppWindows(entry.path)
+        if (seq !== previewReqSeqRef.current) return
+        const list = res.windows ?? []
+        if (list.length < 2) {
+          setWindowPreview(null)
+          return
+        }
+        setWindowPreview({ entry, anchorX: centerX, windows: list, loading: false })
+      }, 140)
+    },
+    [cancelPreviewTimers, scheduleHideWindowPreview]
   )
 
   const handleAddGroup = useCallback(() => {
@@ -544,6 +864,162 @@ export default function App() {
     hostBridge.dropFiles(files, targetGroupId)
   }, [])
 
+  const handleDropFilesOnApp = useCallback((files: FileList, appEntry: DockEntry) => {
+    hostBridge.dropFiles(files, null, { dropAction: 'openWithApp', targetAppPath: appEntry.path })
+  }, [])
+
+  const handleDropFilesToRecycleBin = useCallback((files: FileList) => {
+    hostBridge.dropFiles(files, null, { dropAction: 'recycle' })
+  }, [])
+
+  const handleAddLiveFolder = useCallback(
+    (folderPath: string, folderName: string) => {
+      const normalized = folderPath.trim()
+      if (!normalized) return
+      const exists = latestStateRef.current.config?.items.some(
+        (i) => i.type === 'folder' && i.path.toLowerCase() === normalized.toLowerCase()
+      )
+      if (exists) {
+        showToast(`「${folderName}」已挂接在 Dock 上`)
+        return
+      }
+      const newFolder: DockEntry = {
+        id: `fld-${Date.now().toString(36)}`,
+        type: 'folder',
+        name: folderName,
+        path: normalized,
+        iconUrl: '',
+        groupColor: 'sky',
+        folderSort: 'modified',
+        children: [],
+      }
+      persistConfig((prev) => {
+        const searchIdx = prev.items.findIndex((i) => i.type === 'search')
+        const copy = [...prev.items]
+        if (searchIdx >= 0) copy.splice(searchIdx, 0, newFolder)
+        else copy.push(newFolder)
+        return { ...prev, items: copy }
+      })
+      showToast(`已挂接实时目录「${folderName}」`)
+      window.setTimeout(() => refreshLiveFolder(newFolder), 60)
+    },
+    [persistConfig, refreshLiveFolder, showToast]
+  )
+
+  const handleAddSpacer = useCallback(() => {
+    const newSpacer: DockEntry = {
+      id: `spc-${Date.now().toString(36)}`,
+      type: 'spacer',
+      name: '分隔线',
+      path: '',
+      iconUrl: '',
+    }
+    persistConfig((prev) => {
+      const searchIdx = prev.items.findIndex((i) => i.type === 'search')
+      const copy = [...prev.items]
+      if (searchIdx >= 0) copy.splice(searchIdx, 0, newSpacer)
+      else copy.push(newSpacer)
+      return { ...prev, items: copy }
+    })
+    showToast('已插入玻璃分隔线（可拖动排序）')
+  }, [persistConfig, showToast])
+
+  const handlePickCustomIconForEntry = useCallback(
+    async (entryId: string) => {
+      const res = await hostBridge.pickCustomIcon()
+      if (!res.iconUrl) return
+      persistConfig((prev) => ({
+        ...prev,
+        items: prev.items.map((i) =>
+          i.id === entryId ? { ...i, iconUrl: res.iconUrl, customIcon: true } : i
+        ),
+      }))
+      showToast('自定义图标已生效')
+    },
+    [persistConfig, showToast]
+  )
+
+  const handleRestoreDefaultIconForEntry = useCallback(
+    async (entry: DockEntry) => {
+      if (entry.type === 'app' && entry.path) {
+        const res = await hostBridge.refreshIcon(entry.path)
+        persistConfig((prev) => ({
+          ...prev,
+          items: prev.items.map((i) =>
+            i.id === entry.id ? { ...i, iconUrl: res.iconUrl || '', customIcon: false } : i
+          ),
+        }))
+      } else {
+        persistConfig((prev) => ({
+          ...prev,
+          items: prev.items.map((i) =>
+            i.id === entry.id ? { ...i, iconUrl: '', customIcon: false } : i
+          ),
+        }))
+      }
+      showToast('已恢复默认图标')
+    },
+    [persistConfig, showToast]
+  )
+
+  const handleRecycleBinContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      const st = latestStateRef.current
+      const lightNow = st.config
+        ? resolveColorMode(st.config.settings.colorMode, st.systemLight) === 'light'
+        : false
+      const rbItems: ContextMenuItem[] = [
+        {
+          label: '打开回收站',
+          icon: <ExternalLink className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+          onClick: () => hostBridge.openRecycleBin(),
+        },
+      ]
+      if (recycleBin.itemCount > 0) {
+        rbItems.push({
+          label: `清空回收站（${recycleBin.itemCount} 项）`,
+          icon: <Trash2 className="w-4 h-4" />,
+          danger: true,
+          dividerBefore: true,
+          onClick: () => {
+            // Two-step confirmation inside context menu to prevent accidental data loss
+            setContextMenu({
+              x: e.clientX,
+              y: e.clientY,
+              items: [
+                {
+                  label: `确认永久清空 ${recycleBin.itemCount} 项`,
+                  icon: <Trash2 className="w-4 h-4" />,
+                  danger: true,
+                  onClick: async () => {
+                    const res = await hostBridge.emptyRecycleBin()
+                    if (res.ok) showToast('回收站已清空')
+                  },
+                },
+                {
+                  label: '取消',
+                  icon: <RotateCcw className="w-4 h-4" />,
+                  onClick: () => setContextMenu(null),
+                },
+              ],
+            })
+          },
+        })
+      }
+      rbItems.push({
+        label: '在 Dock 隐藏回收站',
+        icon: <Minus className="w-4 h-4" />,
+        dividerBefore: true,
+        onClick: () => {
+          handleUpdateSettings({ showRecycleBin: false })
+          showToast('已隐藏回收站（可在设置 → 系统体验恢复）')
+        },
+      })
+      setContextMenu({ x: e.clientX, y: e.clientY, items: rbItems })
+    },
+    [recycleBin.itemCount, showToast]
+  )
+
   const handleToggleSettings = useCallback(async () => {
     const wasOpen = latestStateRef.current.settingsOpen
     setActiveGroupId(null)
@@ -558,9 +1034,14 @@ export default function App() {
     // Debounce high-frequency continuous slider edits; persist discrete toggles immediately
     const isSliderOnly =
       Object.keys(patch).every((k) =>
-        ['glassOpacity', 'blurStrength', 'refractionStrength', 'iconSize', 'bottomMargin'].includes(
-          k
-        )
+        [
+          'glassOpacity',
+          'blurStrength',
+          'refractionStrength',
+          'iconSize',
+          'bottomMargin',
+          'dockOffsetX',
+        ].includes(k)
       )
     persistConfig(
       (prev) => ({
@@ -570,11 +1051,81 @@ export default function App() {
       isSliderOnly ? 220 : 0
     )
     if (patch.backdropMode) {
-      const res = await hostBridge.refreshBackdrop(patch.backdropMode)
-      if (res.backdropUrl) setBackdropUrl(res.backdropUrl)
-      if (res.viewport) setViewport(res.viewport)
+      const res = await hostBridge.refreshBackdrop(patch.backdropMode, patch.backdropMode === 'live')
+      if (res.backdropUrl) {
+        await commitDecodedBackdrop(res.backdropUrl, res.viewport ?? null, res.captureRect ?? null)
+      } else if (res.viewport) {
+        setViewport(res.viewport)
+      }
     }
   }
+
+  const handleResetDockPosition = useCallback(() => {
+    const cur = latestStateRef.current.config?.settings
+    if (!cur) return
+    if ((cur.dockOffsetX ?? 0) === 0 && cur.bottomMargin === 12) return
+    persistConfig((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, dockOffsetX: 0, bottomMargin: 12 },
+    }))
+    showToast('Dock 已重置到屏幕底部居中')
+  }, [persistConfig, showToast])
+
+  const handleStartDockDrag = useCallback(
+    (e: React.PointerEvent) => {
+      const cfg = latestStateRef.current.config
+      if (!cfg || cfg.settings.dockLocked) return
+      const startX = e.clientX
+      const startY = e.clientY
+      const startOffsetX = cfg.settings.dockOffsetX ?? 0
+      const startBottom = cfg.settings.bottomMargin ?? 12
+      const dockW = dockRef.current?.offsetWidth ?? 360
+      const maxOffset = Math.max(60, Math.floor((window.innerWidth - dockW) / 2) - 12)
+
+      let dragging = false
+      let latestX = startOffsetX
+      let latestBottom = startBottom
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX
+        const dy = ev.clientY - startY
+        if (!dragging) {
+          if (Math.hypot(dx, dy) < 5) return
+          dragging = true
+          closeAllOverlays()
+        }
+        let nextX = Math.max(-maxOffset, Math.min(maxOffset, Math.round(startOffsetX + dx)))
+        const snappedCenter = Math.abs(nextX) <= 16
+        if (snappedCenter) nextX = 0
+        const nextBottom = Math.max(0, Math.min(280, Math.round(startBottom - dy)))
+        latestX = nextX
+        latestBottom = nextBottom
+        setDockDragPos({ offsetX: nextX, bottomMargin: nextBottom, snappedCenter })
+      }
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
+        if (!dragging) return
+        setDockDragPos(null)
+        persistConfig((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            dockOffsetX: latestX,
+            bottomMargin: latestBottom,
+          },
+        }))
+        requestAnimationFrame(() => pushInteractiveRectsNow())
+      }
+
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
+    },
+    [closeAllOverlays, persistConfig, pushInteractiveRectsNow]
+  )
 
   const openScanImportFor = useCallback(
     async (groupId: string | null) => {
@@ -599,9 +1150,34 @@ export default function App() {
         y: e.clientY,
         items: [
           {
-            label: '新建分组',
+            label: '新建虚拟分组',
             icon: <FolderPlus className={`w-4 h-4 ${lightNow ? 'text-amber-600' : 'text-amber-400'}`} />,
             onClick: handleAddGroup,
+          },
+          {
+            label: '挂接本地实时目录...',
+            icon: <FolderOpen className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+            onClick: async () => {
+              const res = await hostBridge.pickFolder()
+              if (res.items?.[0]) {
+                handleAddLiveFolder(res.items[0].path, res.items[0].name)
+              }
+            },
+          },
+          ...(knownFolders?.downloads
+            ? [
+                {
+                  label: '一键挂接「下载」目录堆栈',
+                  icon: <Download className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
+                  onClick: () => handleAddLiveFolder(knownFolders.downloads, '下载'),
+                },
+              ]
+            : []),
+          {
+            label: '插入玻璃分隔线',
+            icon: <Minus className={`w-4 h-4 ${lightNow ? 'text-slate-600' : 'text-white/75'}`} />,
+            dividerBefore: true,
+            onClick: handleAddSpacer,
           },
           {
             label: '添加程序到 Dock',
@@ -612,18 +1188,34 @@ export default function App() {
             },
           },
           {
-            label: '添加文件夹到 Dock',
-            icon: <FolderOpen className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
-            onClick: async () => {
-              const res = await hostBridge.pickFolder()
-              appendItemsToTarget(null, res.items)
-            },
-          },
-          {
             label: '批量扫描快捷方式',
             icon: <Sparkles className={`w-4 h-4 ${lightNow ? 'text-violet-600' : 'text-violet-400'}`} />,
             onClick: () => openScanImportFor(null),
           },
+          {
+            label: st.config?.settings.dockLocked ? '解锁 Dock 拖动移动' : '锁定 Dock 位置（防误拖）',
+            icon: st.config?.settings.dockLocked ? (
+              <Unlock className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />
+            ) : (
+              <Lock className={`w-4 h-4 ${lightNow ? 'text-amber-600' : 'text-amber-400'}`} />
+            ),
+            dividerBefore: true,
+            onClick: () => {
+              const nextLocked = !latestStateRef.current.config?.settings.dockLocked
+              handleUpdateSettings({ dockLocked: nextLocked })
+              showToast(nextLocked ? '已锁定 Dock 位置' : '已解锁：按住 Dock 空白处即可自由拖动')
+            },
+          },
+          ...((st.config?.settings.dockOffsetX ?? 0) !== 0 ||
+          (st.config?.settings.bottomMargin ?? 12) !== 12
+            ? [
+                {
+                  label: '重置 Dock 到屏幕居中',
+                  icon: <Move className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+                  onClick: handleResetDockPosition,
+                },
+              ]
+            : []),
           {
             label: '材质、动效与设置',
             icon: <SlidersHorizontal className="w-4 h-4" />,
@@ -640,7 +1232,15 @@ export default function App() {
         ],
       })
     },
-    [appendItemsToTarget, handleAddGroup, maybeRefreshLiveBackdrop, openScanImportFor]
+    [
+      appendItemsToTarget,
+      handleAddGroup,
+      handleAddLiveFolder,
+      handleAddSpacer,
+      knownFolders,
+      maybeRefreshLiveBackdrop,
+      openScanImportFor,
+    ]
   )
 
   const handleItemContextMenu = useCallback(
@@ -677,6 +1277,20 @@ export default function App() {
               setRenameModal({ scope: 'dock', entryId: entry.id, currentName: entry.name })
             },
           },
+          {
+            label: '更换自定义图标',
+            icon: <ImagePlus className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+            onClick: () => handlePickCustomIconForEntry(entry.id),
+          },
+          ...(entry.customIcon
+            ? [
+                {
+                  label: '恢复默认图标',
+                  icon: <RotateCcw className="w-4 h-4" />,
+                  onClick: () => handleRestoreDefaultIconForEntry(entry),
+                },
+              ]
+            : []),
           {
             label: '刷新高清图标',
             icon: <RefreshCw className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
@@ -763,6 +1377,20 @@ export default function App() {
             },
           },
           {
+            label: '更换自定义图标',
+            icon: <ImagePlus className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+            onClick: () => handlePickCustomIconForEntry(entry.id),
+          },
+          ...(entry.customIcon
+            ? [
+                {
+                  label: '恢复默认文件夹图标',
+                  icon: <RotateCcw className="w-4 h-4" />,
+                  onClick: () => handleRestoreDefaultIconForEntry(entry),
+                },
+              ]
+            : []),
+          {
             label: '删除分组',
             icon: <Trash2 className="w-4 h-4" />,
             danger: true,
@@ -777,16 +1405,95 @@ export default function App() {
             },
           }
         )
+      } else if (entry.type === 'folder') {
+        menuItems.push(
+          {
+            label: '展开目录堆栈',
+            icon: <FolderOpen className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+            onClick: async () => {
+              await maybeRefreshLiveBackdrop()
+              updateAnchorForGroup(entry.id)
+              setActiveGroupId(entry.id)
+              refreshLiveFolder(entry)
+            },
+          },
+          {
+            label: '在资源管理器中打开',
+            icon: <ExternalLink className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
+            onClick: () => hostBridge.openLocation(entry.path),
+          },
+          {
+            label: '重命名',
+            icon: <Pencil className="w-4 h-4" />,
+            onClick: () => {
+              setRenameDraft(entry.name)
+              setRenameModal({ scope: 'dock', entryId: entry.id, currentName: entry.name })
+            },
+          },
+          {
+            label: '更换自定义图标',
+            icon: <ImagePlus className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+            onClick: () => handlePickCustomIconForEntry(entry.id),
+          },
+          ...(entry.customIcon
+            ? [
+                {
+                  label: '恢复默认文件夹图标',
+                  icon: <RotateCcw className="w-4 h-4" />,
+                  onClick: () => handleRestoreDefaultIconForEntry(entry),
+                },
+              ]
+            : []),
+          {
+            label: '从 Dock 移除',
+            icon: <Trash2 className="w-4 h-4" />,
+            danger: true,
+            dividerBefore: true,
+            onClick: () => {
+              if (latestStateRef.current.activeGroupId === entry.id) setActiveGroupId(null)
+              persistConfig((prev) => ({
+                ...prev,
+                items: prev.items.filter((i) => i.id !== entry.id),
+              }))
+              showToast(`已移除目录「${entry.name}」`)
+            },
+          }
+        )
+      } else if (entry.type === 'spacer') {
+        menuItems.push(
+          {
+            label: '再插入一条玻璃分隔线',
+            icon: <Minus className="w-4 h-4" />,
+            onClick: handleAddSpacer,
+          },
+          {
+            label: '移除此分隔线',
+            icon: <Trash2 className="w-4 h-4" />,
+            danger: true,
+            dividerBefore: true,
+            onClick: () => {
+              persistConfig((prev) => ({
+                ...prev,
+                items: prev.items.filter((i) => i.id !== entry.id),
+              }))
+              showToast('已移除分隔线')
+            },
+          }
+        )
       }
 
       setContextMenu({ x: e.clientX, y: e.clientY, items: menuItems })
     },
     [
       appendItemsToTarget,
+      handleAddSpacer,
       handleDockContextMenu,
       handleLaunch,
+      handlePickCustomIconForEntry,
+      handleRestoreDefaultIconForEntry,
       maybeRefreshLiveBackdrop,
       persistConfig,
+      refreshLiveFolder,
       showToast,
       updateAnchorForGroup,
     ]
@@ -798,6 +1505,34 @@ export default function App() {
     app: DockAppItem
   ) => {
     const lightNow = config ? resolveColorMode(config.settings.colorMode, systemLight) === 'light' : false
+    const parentEntry = config?.items.find((i) => i.id === groupId)
+
+    if (parentEntry?.type === 'folder') {
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        items: [
+          {
+            label: '打开',
+            icon: <ExternalLink className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+            onClick: () => handleLaunch(app.name, app.path),
+          },
+          {
+            label: '在资源管理器中定位',
+            icon: <FolderOpen className={`w-4 h-4 ${lightNow ? 'text-amber-600' : 'text-amber-400'}`} />,
+            onClick: () => hostBridge.openLocation(app.path),
+          },
+          {
+            label: '固定到 Dock 主栏',
+            icon: <ArrowDownToLine className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
+            dividerBefore: true,
+            onClick: () => appendItemsToTarget(null, [app]),
+          },
+        ],
+      })
+      return
+    }
+
     const otherGroups =
       config?.items.filter((i) => i.type === 'group' && i.id !== groupId) ?? []
 
@@ -963,7 +1698,9 @@ export default function App() {
   const resolvedMode = resolveColorMode(settings.colorMode, systemLight)
   const isLight = resolvedMode === 'light'
   const activeGroup =
-    config.items.find((i) => i.id === activeGroupId && i.type === 'group') ?? null
+    config.items.find(
+      (i) => i.id === activeGroupId && (i.type === 'group' || i.type === 'folder')
+    ) ?? null
   const scanTargetGroup =
     typeof scanTargetGroupId === 'string'
       ? config.items.find((i) => i.id === scanTargetGroupId)
@@ -981,18 +1718,57 @@ export default function App() {
             ? 'settings'
             : null
 
-  const renameBottomPx = settings.bottomMargin + settings.iconSize + 52
-  const glassLayoutKey = `${settings.bottomMargin}-${settings.iconSize}-${settings.dockStyle}-${settings.shelfLength}-${settings.shelfDepth}-${settings.shelfThickness}-${settings.shelfTilt}-${isDockHidden ? 1 : 0}`
+  const liveBottomMargin = dockDragPos ? dockDragPos.bottomMargin : settings.bottomMargin
+  const liveDockOffsetX = dockDragPos ? dockDragPos.offsetX : (settings.dockOffsetX ?? 0)
+  const renameBottomPx = liveBottomMargin + settings.iconSize + 52
+  const glassLayoutKey = `${liveBottomMargin}-${liveDockOffsetX}-${settings.iconSize}-${settings.dockStyle}-${settings.shelfLength}-${settings.shelfDepth}-${settings.shelfThickness}-${settings.shelfTilt}-${isDockHidden ? 1 : 0}`
 
   return (
     <div
       className="relative w-full h-full flex flex-col items-center justify-end bg-transparent"
-      style={{ paddingBottom: `${settings.bottomMargin}px` }}
+      style={{ paddingBottom: `${liveBottomMargin}px` }}
     >
-      <LiquidGlassFilterDefs
-        refractionStrength={settings.refractionStrength}
-        dispersionStrength={settings.dispersionStrength}
-      />
+      {/* Pre-warm static wallpaper bitmap in GPU VRAM (never pin transient live DXGI URLs in DOM memory cache!) */}
+      {backdropUrl && !backdropUrl.startsWith('https://glassdock.live/') && (
+        <img
+          src={backdropUrl}
+          alt=""
+          aria-hidden="true"
+          decoding="sync"
+          style={{
+            position: 'fixed',
+            width: 1,
+            height: 1,
+            opacity: 0.001,
+            pointerEvents: 'none',
+            zIndex: -1,
+          }}
+        />
+      )}
+
+      {/* Live Dock Position HUD while dragging */}
+      <AnimatePresence>
+        {dockDragPos && (
+          <motion.div
+            initial={{ opacity: 0, y: 6, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 4, scale: 0.95 }}
+            transition={{ duration: 0.12 }}
+            style={{ bottom: liveBottomMargin + settings.iconSize + 44 }}
+            className={`pointer-events-none fixed z-50 px-3.5 py-1 rounded-full text-[11.5px] font-medium shadow-xl border ${
+              dockDragPos.snappedCenter
+                ? 'bg-sky-500/92 border-sky-300/60 text-white'
+                : isLight
+                  ? 'bg-white/95 border-slate-900/12 text-slate-800'
+                  : 'bg-slate-900/94 border-white/20 text-white/95'
+            }`}
+          >
+            {dockDragPos.snappedCenter
+              ? `已磁吸居中 · 离底 ${dockDragPos.bottomMargin}px`
+              : `水平 ${dockDragPos.offsetX > 0 ? `+${dockDragPos.offsetX}` : dockDragPos.offsetX}px · 离底 ${dockDragPos.bottomMargin}px`}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Lightweight Glass Toast Pill (no wasteful backdrop-blur over transparent desktop) */}
       <AnimatePresence>
@@ -1018,9 +1794,11 @@ export default function App() {
         <AnimatePresence mode="wait" onExitComplete={pushInteractiveRectsNow}>
           {activeOverlayKind === 'group' && activeGroup && (
             <GroupDrawer
-              key="overlay-group-drawer"
+              key={`overlay-group-drawer-${activeGroup.id}`}
               group={activeGroup}
               anchorCenterX={anchorCenterX}
+              dockIconSize={settings.iconSize}
+              dockBottomMargin={liveBottomMargin}
               material={settings.material}
               resolvedMode={resolvedMode}
               backdropUrl={backdropUrl}
@@ -1032,8 +1810,10 @@ export default function App() {
               dispersionStrength={settings.dispersionStrength}
               specularIntensity={settings.specularIntensity}
               saturationBoost={settings.saturationBoost}
+              glassElasticity={settings.glassElasticity ?? 0.12}
               cornerStyle={settings.cornerStyle}
               drawerAnimation={settings.drawerAnimation}
+              folderIconAnimation={settings.folderIconAnimation ?? 'flap-3d'}
               motionFeel={settings.motionFeel}
               drawerRef={drawerRef}
               addMenuRef={addMenuRef}
@@ -1062,6 +1842,9 @@ export default function App() {
                   }
                 }
               }}
+              onSelectFolderIconAnimation={(anim) => {
+                handleUpdateSettings({ folderIconAnimation: anim })
+              }}
               onRenameGroup={(groupId, newName) => {
                 persistConfig((prev) => ({
                   ...prev,
@@ -1088,7 +1871,7 @@ export default function App() {
                 persistConfig((prev) => ({
                   ...prev,
                   items: prev.items.map((item) => {
-                    if (item.id !== groupId || !item.children) return item
+                    if (item.id !== groupId || item.type !== 'group' || !item.children) return item
                     const oldIdx = item.children.findIndex((c) => c.id === activeId)
                     const newIdx = item.children.findIndex((c) => c.id === overId)
                     if (oldIdx < 0 || newIdx < 0) return item
@@ -1107,6 +1890,30 @@ export default function App() {
               }}
               onOpenScanImport={(groupId) => openScanImportFor(groupId)}
               onDropFiles={(files, groupId) => hostBridge.dropFiles(files, groupId)}
+              liveFolderItems={
+                activeGroup.type === 'folder' ? liveFolderCache[activeGroup.id]?.items : undefined
+              }
+              liveFolderTotal={
+                activeGroup.type === 'folder'
+                  ? liveFolderCache[activeGroup.id]?.totalCount
+                  : undefined
+              }
+              liveFolderLoading={liveFolderLoadingId === activeGroup.id}
+              onRefreshLiveFolder={(folderId) => {
+                const target = config.items.find((i) => i.id === folderId && i.type === 'folder')
+                if (target) refreshLiveFolder(target)
+              }}
+              onChangeFolderSort={(folderId, sort) => {
+                const target = config.items.find((i) => i.id === folderId && i.type === 'folder')
+                persistConfig((prev) => ({
+                  ...prev,
+                  items: prev.items.map((i) =>
+                    i.id === folderId ? { ...i, folderSort: sort } : i
+                  ),
+                }))
+                if (target) refreshLiveFolder({ ...target, folderSort: sort }, sort)
+              }}
+              onOpenFolderInExplorer={(p) => hostBridge.openLocation(p)}
             />
           )}
 
@@ -1131,84 +1938,110 @@ export default function App() {
               onBoundsChange={schedulePushRects}
               overlayRef={searchRef}
               onLaunch={(app) => handleLaunch(app.name, app.path)}
+              onRunCommand={async (cmd) => {
+                if (cmd === 'openSettings') {
+                  await maybeRefreshLiveBackdrop()
+                  setSettingsOpen(true)
+                  return
+                }
+                const res = await hostBridge.runSystemCommand(cmd as SystemCommandId)
+                if (res.ok) {
+                  if (cmd === 'emptyRecycleBin') showToast('回收站已清空')
+                  else if (cmd === 'shutdown') showToast('系统将在 5 秒后安全关机')
+                } else {
+                  showToast('指令执行失败，请检查系统权限')
+                }
+              }}
+              onCopyResult={(val) => {
+                navigator.clipboard?.writeText(val).catch(() => {})
+                showToast(`已复制计算结果：${val}`)
+              }}
               onClose={() => setSearchOpen(false)}
             />
           )}
 
           {activeOverlayKind === 'settings' && (
-            <SettingsOverlay
-              key="overlay-settings"
-              settings={settings}
-              resolvedMode={resolvedMode}
-              autoStart={autoStart}
-              hotkeyRegistered={hotkeyRegistered}
-              backdropUrl={backdropUrl}
-              viewport={viewport}
-              layoutKey={glassLayoutKey}
-              onBoundsChange={schedulePushRects}
-              overlayRef={settingsRef}
-              onUpdateSettings={handleUpdateSettings}
-              onPreviewDrawerAnimation={() => {
-                const firstGroup = config.items.find((i) => i.type === 'group')
-                if (!firstGroup) {
-                  showToast('先新建一个分组即可试看展开动效')
-                  return
-                }
-                setSettingsOpen(false)
-                updateAnchorForGroup(firstGroup.id)
-                setActiveGroupId(firstGroup.id)
-              }}
-              onResetAppearance={() => {
-                handleUpdateSettings({
-                  colorMode: DEFAULT_SETTINGS.colorMode,
-                  material: DEFAULT_SETTINGS.material,
-                  dockStyle: DEFAULT_SETTINGS.dockStyle,
-                  cornerStyle: DEFAULT_SETTINGS.cornerStyle,
-                  hoverEffect: DEFAULT_SETTINGS.hoverEffect,
-                  drawerAnimation: DEFAULT_SETTINGS.drawerAnimation,
-                  motionFeel: DEFAULT_SETTINGS.motionFeel,
-                  glassOpacity: DEFAULT_SETTINGS.glassOpacity,
-                  blurStrength: DEFAULT_SETTINGS.blurStrength,
-                  refractionStrength: DEFAULT_SETTINGS.refractionStrength,
-                  dispersionStrength: DEFAULT_SETTINGS.dispersionStrength,
-                  specularIntensity: DEFAULT_SETTINGS.specularIntensity,
-                  saturationBoost: DEFAULT_SETTINGS.saturationBoost,
-                  shelfLength: DEFAULT_SETTINGS.shelfLength,
-                  shelfDepth: DEFAULT_SETTINGS.shelfDepth,
-                  shelfThickness: DEFAULT_SETTINGS.shelfThickness,
-                  shelfTilt: DEFAULT_SETTINGS.shelfTilt,
-                  shelfCustomMaterial: DEFAULT_SETTINGS.shelfCustomMaterial,
-                  shelfMaterial: DEFAULT_SETTINGS.shelfMaterial,
-                  shelfOpacity: DEFAULT_SETTINGS.shelfOpacity,
-                  shelfBlur: DEFAULT_SETTINGS.shelfBlur,
-                  shelfSpecular: DEFAULT_SETTINGS.shelfSpecular,
-                  waveIntensity: DEFAULT_SETTINGS.waveIntensity,
-                  showReflection: DEFAULT_SETTINGS.showReflection,
-                  showTooltips: DEFAULT_SETTINGS.showTooltips,
-                })
-                showToast('已恢复默认液态玻璃与 3D 台面外观')
-              }}
-              onToggleAutoStart={async (enabled) => {
-                const res = await hostBridge.setAutoStart(enabled)
-                setAutoStart(res.enabled)
-                showToast(res.enabled ? '已开启开机自启' : '已关闭开机自启')
-              }}
-              onRefreshBackdrop={async () => {
-                const res = await hostBridge.refreshBackdrop(settings.backdropMode)
-                if (res.backdropUrl) setBackdropUrl(res.backdropUrl)
-                if (res.viewport) setViewport(res.viewport)
-                showToast('背景已刷新')
-              }}
-              onOpenDataFolder={() => hostBridge.openDataFolder()}
-              onExitApp={() => hostBridge.exitApp()}
-              onClose={() => setSettingsOpen(false)}
-            />
+            <Suspense key="overlay-settings" fallback={null}>
+              <SettingsOverlay
+                settings={settings}
+                resolvedMode={resolvedMode}
+                autoStart={autoStart}
+                hotkeyRegistered={hotkeyRegistered}
+                backdropUrl={backdropUrl}
+                viewport={viewport}
+                layoutKey={glassLayoutKey}
+                onBoundsChange={schedulePushRects}
+                overlayRef={settingsRef}
+                onUpdateSettings={handleUpdateSettings}
+                onPreviewDrawerAnimation={() => {
+                  const firstGroup = config.items.find(
+                    (i) => i.type === 'group' || i.type === 'folder'
+                  )
+                  if (!firstGroup) {
+                    showToast('先新建一个分组即可试看展开动效')
+                    return
+                  }
+                  setSettingsOpen(false)
+                  updateAnchorForGroup(firstGroup.id)
+                  setActiveGroupId(firstGroup.id)
+                  if (firstGroup.type === 'folder') refreshLiveFolder(firstGroup)
+                }}
+                onResetAppearance={() => {
+                  handleUpdateSettings({
+                    colorMode: DEFAULT_SETTINGS.colorMode,
+                    material: DEFAULT_SETTINGS.material,
+                    dockStyle: DEFAULT_SETTINGS.dockStyle,
+                    cornerStyle: DEFAULT_SETTINGS.cornerStyle,
+                    hoverEffect: DEFAULT_SETTINGS.hoverEffect,
+                    drawerAnimation: DEFAULT_SETTINGS.drawerAnimation,
+                    motionFeel: DEFAULT_SETTINGS.motionFeel,
+                    glassOpacity: DEFAULT_SETTINGS.glassOpacity,
+                    blurStrength: DEFAULT_SETTINGS.blurStrength,
+                    refractionStrength: DEFAULT_SETTINGS.refractionStrength,
+                    dispersionStrength: DEFAULT_SETTINGS.dispersionStrength,
+                    specularIntensity: DEFAULT_SETTINGS.specularIntensity,
+                    saturationBoost: DEFAULT_SETTINGS.saturationBoost,
+                    glassElasticity: DEFAULT_SETTINGS.glassElasticity,
+                    shelfLength: DEFAULT_SETTINGS.shelfLength,
+                    shelfDepth: DEFAULT_SETTINGS.shelfDepth,
+                    shelfThickness: DEFAULT_SETTINGS.shelfThickness,
+                    shelfTilt: DEFAULT_SETTINGS.shelfTilt,
+                    shelfCustomMaterial: DEFAULT_SETTINGS.shelfCustomMaterial,
+                    shelfMaterial: DEFAULT_SETTINGS.shelfMaterial,
+                    shelfOpacity: DEFAULT_SETTINGS.shelfOpacity,
+                    shelfBlur: DEFAULT_SETTINGS.shelfBlur,
+                    shelfSpecular: DEFAULT_SETTINGS.shelfSpecular,
+                    waveIntensity: DEFAULT_SETTINGS.waveIntensity,
+                    showReflection: DEFAULT_SETTINGS.showReflection,
+                    showTooltips: DEFAULT_SETTINGS.showTooltips,
+                  })
+                  showToast('已恢复默认液态玻璃与 3D 台面外观')
+                }}
+                onToggleAutoStart={async (enabled) => {
+                  const res = await hostBridge.setAutoStart(enabled)
+                  setAutoStart(res.enabled)
+                  showToast(res.enabled ? '已开启开机自启' : '已关闭开机自启')
+                }}
+                onRefreshBackdrop={async () => {
+                  const res = await hostBridge.refreshBackdrop(settings.backdropMode)
+                  if (res.backdropUrl) {
+                    commitDecodedBackdrop(res.backdropUrl, res.viewport ?? null, res.captureRect ?? null)
+                  } else if (res.viewport) {
+                    setViewport(res.viewport)
+                  }
+                  showToast('背景已刷新')
+                }}
+                onOpenDataFolder={() => hostBridge.openDataFolder()}
+                onExitApp={() => hostBridge.exitApp()}
+                onClose={() => setSettingsOpen(false)}
+              />
+            </Suspense>
           )}
 
           {activeOverlayKind === 'scan' && (
-            <ScanImportOverlay
-              key="overlay-scan"
-              targetGroupId={scanTargetGroupId ?? null}
+            <Suspense key="overlay-scan" fallback={null}>
+              <ScanImportOverlay
+                targetGroupId={scanTargetGroupId ?? null}
               targetGroupName={scanTargetGroup?.name ?? 'Dock 主栏'}
               existingPaths={existingPathsForScan}
               material={settings.material}
@@ -1237,6 +2070,66 @@ export default function App() {
                 }
               }}
               onClose={() => setScanTargetGroupId(undefined)}
+              />
+            </Suspense>
+          )}
+          {!activeOverlayKind && windowPreview && (
+            <WindowPreviewPopover
+              key={`window-preview-${windowPreview.entry.id}`}
+              entry={windowPreview.entry}
+              anchorCenterX={windowPreview.anchorX}
+              windows={windowPreview.windows}
+              loading={windowPreview.loading}
+              material={settings.material}
+              resolvedMode={resolvedMode}
+              backdropUrl={backdropUrl}
+              backdropMode={settings.backdropMode}
+              viewport={viewport}
+              glassOpacity={settings.glassOpacity}
+              blurStrength={settings.blurStrength}
+              refractionStrength={settings.refractionStrength}
+              dispersionStrength={settings.dispersionStrength}
+              specularIntensity={settings.specularIntensity}
+              saturationBoost={settings.saturationBoost}
+              cornerStyle={settings.cornerStyle}
+              motionFeel={settings.motionFeel}
+              layoutKey={glassLayoutKey}
+              popoverRef={windowPreviewRef}
+              onMouseEnter={cancelPreviewTimers}
+              onMouseLeave={scheduleHideWindowPreview}
+              onSyncRects={schedulePushRects}
+              onSelectWindow={async (win) => {
+                setWindowPreview(null)
+                await hostBridge.activateWindow(win.hwnd, true)
+              }}
+              onMinimizeWindow={async (win) => {
+                await hostBridge.minimizeWindow(win.hwnd)
+                setWindowPreview((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        windows: prev.windows.map((w) =>
+                          w.hwnd === win.hwnd
+                            ? { ...w, isMinimized: true, isForeground: false, thumbnailDataUrl: '' }
+                            : w
+                        ),
+                      }
+                    : null
+                )
+              }}
+              onCloseWindow={async (win) => {
+                await hostBridge.closeWindow(win.hwnd)
+                setWindowPreview((prev) => {
+                  if (!prev) return null
+                  const remaining = prev.windows.filter((w) => w.hwnd !== win.hwnd)
+                  return remaining.length === 0 ? null : { ...prev, windows: remaining }
+                })
+              }}
+              onNewWindow={async () => {
+                const targetEntry = windowPreview.entry
+                setWindowPreview(null)
+                await handleLaunch(targetEntry.name, targetEntry.path, true)
+              }}
             />
           )}
         </AnimatePresence>
@@ -1262,11 +2155,21 @@ export default function App() {
           y: isDockHidden ? 115 : 0,
           opacity: isDockHidden ? 0 : 1,
         }}
-        transition={isDockHidden ? feel.fastExit : { type: 'spring', ...feel.spring }}
+        transition={
+          dockDragPos
+            ? { duration: 0 }
+            : isDockHidden
+              ? feel.fastExit
+              : { type: 'spring', ...feel.spring }
+        }
         onAnimationComplete={() => {
           if (settings.autoHide) pushInteractiveRectsNow()
         }}
-        style={{ willChange: 'transform, opacity' }}
+        style={{
+          position: 'relative',
+          left: liveDockOffsetX,
+          willChange: 'transform, opacity',
+        }}
         className="pointer-events-auto"
       >
         <DockBar
@@ -1287,6 +2190,7 @@ export default function App() {
           dispersionStrength={settings.dispersionStrength}
           specularIntensity={settings.specularIntensity}
           saturationBoost={settings.saturationBoost}
+          glassElasticity={settings.glassElasticity ?? 0.12}
           shelfLength={settings.shelfLength}
           shelfDepth={settings.shelfDepth}
           shelfThickness={settings.shelfThickness}
@@ -1300,10 +2204,17 @@ export default function App() {
           cornerStyle={settings.cornerStyle}
           baseIconSize={settings.iconSize}
           hoverEffect={settings.hoverEffect}
-          drawerAnimation={settings.drawerAnimation}
+          folderIconAnimation={settings.folderIconAnimation ?? 'flap-3d'}
           motionFeel={settings.motionFeel}
+          dockLocked={Boolean(settings.dockLocked)}
+          isDraggingDock={Boolean(dockDragPos)}
+          dockOffsetX={liveDockOffsetX}
           showReflection={settings.showReflection}
           showTooltips={settings.showTooltips}
+          showRunningIndicators={settings.showRunningIndicators}
+          runningApps={runningApps}
+          showRecycleBin={settings.showRecycleBin}
+          recycleBin={recycleBin}
           layoutKey={glassLayoutKey}
           paused={isDockHidden}
           onBoundsChange={schedulePushRects}
@@ -1313,8 +2224,15 @@ export default function App() {
           onDockContextMenu={handleDockContextMenu}
           onReorder={handleDockReorder}
           onDropFiles={handleDockDropFiles}
+          onDropFilesOnApp={handleDropFilesOnApp}
+          onDropFilesToRecycleBin={handleDropFilesToRecycleBin}
+          onRecycleBinClick={() => hostBridge.openRecycleBin()}
+          onRecycleBinContextMenu={handleRecycleBinContextMenu}
           onQuickAddGroup={handleAddGroup}
           onToggleSettings={handleToggleSettings}
+          onStartDockDrag={handleStartDockDrag}
+          onResetDockPosition={handleResetDockPosition}
+          onAppHoverPreview={handleAppHoverPreview}
           registerGroupCenter={registerGroupCenter}
         />
       </motion.div>

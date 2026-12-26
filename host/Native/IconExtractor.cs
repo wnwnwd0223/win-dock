@@ -300,6 +300,7 @@ public static class IconExtractor
         if (lines == 0) return null;
 
         bool hasAlpha = false;
+        bool hasAnyTransparent = false;
         bool hasSemiTransparent = false;
         bool exceedsAlpha = false;
 
@@ -310,6 +311,7 @@ public static class IconExtractor
             byte r = pixels[i + 2];
             byte a = pixels[i + 3];
             if (a != 0) hasAlpha = true;
+            if (a < 255) hasAnyTransparent = true;
             if (a > 0 && a < 255) hasSemiTransparent = true;
             if (r > a || g > a || b > a) exceedsAlpha = true;
         }
@@ -318,6 +320,11 @@ public static class IconExtractor
         {
             if (rejectOpaqueFallback) return null;
             for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+        }
+        else if (!hasAnyTransparent && rejectOpaqueFallback && AreFourCornersBlack(pixels, width, height))
+        {
+            // Legacy/GDI 32bpp bitmap with all-255 alpha and solid black background corners
+            return null;
         }
         else if (hasSemiTransparent && !exceedsAlpha)
         {
@@ -365,6 +372,73 @@ public static class IconExtractor
             dest.Dispose();
             return null;
         }
+    }
+
+    public static bool NeedsIconUpgrade(string? iconUrl, string iconsDir)
+    {
+        if (string.IsNullOrWhiteSpace(iconUrl)) return true;
+
+        const string prefix = "https://glassdock.assets/icons/";
+        if (!iconUrl.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+
+        string fileName = iconUrl[prefix.Length..].Trim();
+        if (string.IsNullOrWhiteSpace(fileName)) return true;
+
+        // Legacy pre-true-alpha cache files lacked the "_256" size suffix (e.g. "4cee57f2a02b5c67.png")
+        if (!fileName.Contains("_256", StringComparison.OrdinalIgnoreCase)) return true;
+
+        string fullPath = Path.Combine(iconsDir, fileName);
+        if (!File.Exists(fullPath)) return true;
+
+        try
+        {
+            var fi = new FileInfo(fullPath);
+            if (fi.Length == 0) return true;
+        }
+        catch
+        {
+            return true;
+        }
+
+        return IsOpaqueBlackBoxPng(fullPath);
+    }
+
+    public static bool IsOpaqueBlackBoxPng(string filePath)
+    {
+        try
+        {
+            using var bmp = new Bitmap(filePath);
+            if (bmp.Width < 4 || bmp.Height < 4) return false;
+            var corners = new[]
+            {
+                bmp.GetPixel(0, 0),
+                bmp.GetPixel(bmp.Width - 1, 0),
+                bmp.GetPixel(0, bmp.Height - 1),
+                bmp.GetPixel(bmp.Width - 1, bmp.Height - 1)
+            };
+            return corners.All(c => c.A == 255 && c.R <= 3 && c.G <= 3 && c.B <= 3);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool AreFourCornersBlack(byte[] bgra, int width, int height)
+    {
+        if (width < 2 || height < 2) return false;
+        int[] offsets =
+        {
+            0,
+            (width - 1) * 4,
+            (height - 1) * width * 4,
+            ((height - 1) * width + (width - 1)) * 4
+        };
+        foreach (int o in offsets)
+        {
+            if (bgra[o] > 3 || bgra[o + 1] > 3 || bgra[o + 2] > 3) return false;
+        }
+        return true;
     }
 
     private static string ComputeHash(string input)

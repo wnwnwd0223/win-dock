@@ -27,7 +27,7 @@ public class DockEntry
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..10];
 
     /// <summary>
-    /// "app" | "group" | "search"
+    /// "app" | "group" | "folder" | "spacer" | "search"
     /// </summary>
     [JsonPropertyName("type")]
     public string Type { get; set; } = "app";
@@ -41,8 +41,17 @@ public class DockEntry
     [JsonPropertyName("iconUrl")]
     public string IconUrl { get; set; } = "";
 
+    [JsonPropertyName("customIcon")]
+    public bool? CustomIcon { get; set; }
+
     [JsonPropertyName("groupColor")]
     public string? GroupColor { get; set; }
+
+    /// <summary>
+    /// For type == "folder": "modified" | "name"
+    /// </summary>
+    [JsonPropertyName("folderSort")]
+    public string? FolderSort { get; set; }
 
     [JsonPropertyName("children")]
     public List<DockAppItem>? Children { get; set; }
@@ -87,10 +96,16 @@ public class DockSettings
     public string HoverEffect { get; set; } = "macos-wave";
 
     /// <summary>
-    /// "ios-morph" | "flap-flyout" | "macos-fan" | "genie-funnel" | "liquid-pop" | "smooth-slide" | "blur-bloom" | "snappy-fade"
+    /// "gsap-flip" | "genie-webgl" | "gsap-elastic" | "gsap-ribbon" | "gsap-3d-flip" | "macos-fan" | "gsap-snappy"
     /// </summary>
     [JsonPropertyName("drawerAnimation")]
-    public string DrawerAnimation { get; set; } = "liquid-pop";
+    public string DrawerAnimation { get; set; } = "gsap-flip";
+
+    /// <summary>
+    /// "flap-3d" | "ios-shrink" | "genie-beam" | "minimal"
+    /// </summary>
+    [JsonPropertyName("folderIconAnimation")]
+    public string FolderIconAnimation { get; set; } = "flap-3d";
 
     /// <summary>
     /// "silky" | "bouncy" | "crisp"
@@ -107,6 +122,15 @@ public class DockSettings
     [JsonPropertyName("autoHide")]
     public bool AutoHide { get; set; } = false;
 
+    [JsonPropertyName("autoHideFullscreen")]
+    public bool AutoHideFullscreen { get; set; } = true;
+
+    [JsonPropertyName("showRunningIndicators")]
+    public bool ShowRunningIndicators { get; set; } = true;
+
+    [JsonPropertyName("showRecycleBin")]
+    public bool ShowRecycleBin { get; set; } = true;
+
     [JsonPropertyName("showReflection")]
     public bool ShowReflection { get; set; } = true;
 
@@ -122,23 +146,32 @@ public class DockSettings
     [JsonPropertyName("bottomMargin")]
     public int BottomMargin { get; set; } = 12;
 
+    [JsonPropertyName("dockOffsetX")]
+    public int DockOffsetX { get; set; } = 0;
+
+    [JsonPropertyName("dockLocked")]
+    public bool DockLocked { get; set; } = false;
+
     [JsonPropertyName("glassOpacity")]
-    public double GlassOpacity { get; set; } = 0.28;
+    public double GlassOpacity { get; set; } = 0;
 
     [JsonPropertyName("blurStrength")]
     public int BlurStrength { get; set; } = 6;
 
     [JsonPropertyName("refractionStrength")]
-    public int RefractionStrength { get; set; } = 24;
+    public int RefractionStrength { get; set; } = 70;
 
     [JsonPropertyName("dispersionStrength")]
-    public int DispersionStrength { get; set; } = 26;
+    public int DispersionStrength { get; set; } = 20;
 
     [JsonPropertyName("specularIntensity")]
-    public int SpecularIntensity { get; set; } = 115;
+    public int SpecularIntensity { get; set; } = 100;
 
     [JsonPropertyName("saturationBoost")]
-    public int SaturationBoost { get; set; } = 220;
+    public int SaturationBoost { get; set; } = 140;
+
+    [JsonPropertyName("glassElasticity")]
+    public double GlassElasticity { get; set; } = 0.12;
 
     [JsonPropertyName("shelfLength")]
     public int ShelfLength { get; set; } = 32;
@@ -229,7 +262,13 @@ public static class ConfigStore
         lock (IoLock)
         {
             if (TryReadConfig(configPath, out var primary))
+            {
+                if (UpgradeBrokenIconsIfNeeded(primary!, iconsDir))
+                {
+                    SaveInternal(configPath, primary!);
+                }
                 return primary!;
+            }
 
             string bakPath = configPath + ".bak";
             if (File.Exists(configPath))
@@ -244,6 +283,7 @@ public static class ConfigStore
 
             if (TryReadConfig(bakPath, out var recovered))
             {
+                UpgradeBrokenIconsIfNeeded(recovered!, iconsDir);
                 SaveInternal(configPath, recovered!);
                 return recovered!;
             }
@@ -316,6 +356,43 @@ public static class ConfigStore
         if (cfg.Settings.ShelfThickness < 2) cfg.Settings.ShelfThickness = 7;
         if (cfg.Settings.ShelfTilt < 24) cfg.Settings.ShelfTilt = 48;
         if (cfg.Settings.WaveIntensity < 40) cfg.Settings.WaveIntensity = 100;
+    }
+
+    private static bool UpgradeBrokenIconsIfNeeded(DockConfig cfg, string iconsDir)
+    {
+        bool changed = false;
+        foreach (var entry in cfg.Items)
+        {
+            if (entry.Type == "app" && entry.CustomIcon != true && !string.IsNullOrWhiteSpace(entry.Path))
+            {
+                if (Native.IconExtractor.NeedsIconUpgrade(entry.IconUrl, iconsDir))
+                {
+                    string? upgraded = Native.IconExtractor.ExtractIconToCache(entry.Path, iconsDir, 256, forceRefresh: true);
+                    if (!string.IsNullOrWhiteSpace(upgraded) && upgraded != entry.IconUrl)
+                    {
+                        entry.IconUrl = upgraded;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (entry.Children != null)
+            {
+                foreach (var child in entry.Children)
+                {
+                    if (!string.IsNullOrWhiteSpace(child.Path) && Native.IconExtractor.NeedsIconUpgrade(child.IconUrl, iconsDir))
+                    {
+                        string? upgraded = Native.IconExtractor.ExtractIconToCache(child.Path, iconsDir, 256, forceRefresh: true);
+                        if (!string.IsNullOrWhiteSpace(upgraded) && upgraded != child.IconUrl)
+                        {
+                            child.IconUrl = upgraded;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        return changed;
     }
 
     public static void Save(string configPath, DockConfig config)
