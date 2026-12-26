@@ -14,6 +14,15 @@ export function resolveColorMode(mode: ColorMode, isSystemLight: boolean): Resol
   return mode
 }
 
+export interface MaterialOpticalPreset {
+  glassOpacity: number
+  blurStrength: number
+  refractionStrength: number
+  dispersionStrength: number
+  specularIntensity: number
+  saturationBoost: number
+}
+
 export interface MaterialMeta {
   id: GlassMaterial
   name: string
@@ -29,6 +38,7 @@ export interface MaterialMeta {
   blurMultiplier: number
   saturatePercent: number
   tintScale: number
+  preset: MaterialOpticalPreset
 }
 
 export const MATERIAL_OPTIONS: MaterialMeta[] = [
@@ -50,6 +60,14 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
     blurMultiplier: 0.65,
     saturatePercent: 215,
     tintScale: 0.56,
+    preset: {
+      glassOpacity: 0.28,
+      blurStrength: 6,
+      refractionStrength: 24,
+      dispersionStrength: 26,
+      specularIntensity: 115,
+      saturationBoost: 220,
+    },
   },
   {
     id: 'liquid-mercury',
@@ -68,6 +86,14 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
     blurMultiplier: 0.78,
     saturatePercent: 175,
     tintScale: 0.64,
+    preset: {
+      glassOpacity: 0.38,
+      blurStrength: 8,
+      refractionStrength: 22,
+      dispersionStrength: 16,
+      specularIntensity: 140,
+      saturationBoost: 175,
+    },
   },
   {
     id: 'liquid-prism',
@@ -86,6 +112,14 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
     blurMultiplier: 0.58,
     saturatePercent: 235,
     tintScale: 0.52,
+    preset: {
+      glassOpacity: 0.24,
+      blurStrength: 4,
+      refractionStrength: 28,
+      dispersionStrength: 88,
+      specularIntensity: 125,
+      saturationBoost: 245,
+    },
   },
   {
     id: 'liquid-frost',
@@ -104,6 +138,14 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
     blurMultiplier: 1.2,
     saturatePercent: 185,
     tintScale: 0.86,
+    preset: {
+      glassOpacity: 0.54,
+      blurStrength: 18,
+      refractionStrength: 20,
+      dispersionStrength: 18,
+      specularIntensity: 95,
+      saturationBoost: 185,
+    },
   },
   // === 经典桌面玻璃系列（5 款） ===
   {
@@ -123,6 +165,14 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
     blurMultiplier: 0.45,
     saturatePercent: 170,
     tintScale: 0.48,
+    preset: {
+      glassOpacity: 0.16,
+      blurStrength: 2,
+      refractionStrength: 16,
+      dispersionStrength: 10,
+      specularIntensity: 105,
+      saturationBoost: 175,
+    },
   },
   {
     id: 'frosted-acrylic',
@@ -139,6 +189,14 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
     blurMultiplier: 1.5,
     saturatePercent: 135,
     tintScale: 1.12,
+    preset: {
+      glassOpacity: 0.68,
+      blurStrength: 24,
+      refractionStrength: 0,
+      dispersionStrength: 0,
+      specularIntensity: 55,
+      saturationBoost: 135,
+    },
   },
   {
     id: 'mica-silk',
@@ -157,6 +215,14 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
     blurMultiplier: 2.1,
     saturatePercent: 215,
     tintScale: 1.15,
+    preset: {
+      glassOpacity: 0.72,
+      blurStrength: 34,
+      refractionStrength: 0,
+      dispersionStrength: 0,
+      specularIntensity: 45,
+      saturationBoost: 215,
+    },
   },
   {
     id: 'aurora-prism',
@@ -175,6 +241,14 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
     blurMultiplier: 1.0,
     saturatePercent: 205,
     tintScale: 0.78,
+    preset: {
+      glassOpacity: 0.44,
+      blurStrength: 12,
+      refractionStrength: 20,
+      dispersionStrength: 62,
+      specularIntensity: 110,
+      saturationBoost: 210,
+    },
   },
   {
     id: 'obsidian-ceramic',
@@ -191,6 +265,14 @@ export const MATERIAL_OPTIONS: MaterialMeta[] = [
     blurMultiplier: 0.9,
     saturatePercent: 115,
     tintScale: 1.45,
+    preset: {
+      glassOpacity: 0.88,
+      blurStrength: 12,
+      refractionStrength: 0,
+      dispersionStrength: 0,
+      specularIntensity: 40,
+      saturationBoost: 115,
+    },
   },
 ]
 

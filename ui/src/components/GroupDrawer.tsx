@@ -53,6 +53,9 @@ interface GroupDrawerProps {
   glassOpacity: number
   blurStrength: number
   refractionStrength: number
+  dispersionStrength: number
+  specularIntensity: number
+  saturationBoost: number
   cornerStyle: CornerStyle
   drawerAnimation: DrawerAnimation
   motionFeel: MotionFeel
@@ -179,6 +182,9 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
   glassOpacity,
   blurStrength,
   refractionStrength,
+  dispersionStrength,
+  specularIntensity,
+  saturationBoost,
   cornerStyle,
   drawerAnimation,
   motionFeel,
@@ -420,6 +426,9 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         opacity={glassOpacity}
         blurStrength={blurStrength}
         refractionStrength={refractionStrength}
+        dispersionStrength={dispersionStrength}
+        specularIntensity={specularIntensity}
+        saturationBoost={saturationBoost}
         roundedClass={roundedClass}
         layoutKey={layoutKey}
         onBoundsChange={onSyncRects}

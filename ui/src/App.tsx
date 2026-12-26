@@ -970,14 +970,17 @@ export default function App() {
             : null
 
   const renameBottomPx = settings.bottomMargin + settings.iconSize + 52
-  const glassLayoutKey = `${settings.bottomMargin}-${settings.iconSize}-${settings.dockStyle}-${isDockHidden ? 1 : 0}`
+  const glassLayoutKey = `${settings.bottomMargin}-${settings.iconSize}-${settings.dockStyle}-${settings.shelfLength}-${settings.shelfDepth}-${settings.shelfThickness}-${settings.shelfTilt}-${isDockHidden ? 1 : 0}`
 
   return (
     <div
       className="relative w-full h-full flex flex-col items-center justify-end bg-transparent"
       style={{ paddingBottom: `${settings.bottomMargin}px` }}
     >
-      <LiquidGlassFilterDefs refractionStrength={settings.refractionStrength} />
+      <LiquidGlassFilterDefs
+        refractionStrength={settings.refractionStrength}
+        dispersionStrength={settings.dispersionStrength}
+      />
 
       {/* Lightweight Glass Toast Pill (no wasteful backdrop-blur over transparent desktop) */}
       <AnimatePresence>
@@ -1014,6 +1017,9 @@ export default function App() {
               glassOpacity={settings.glassOpacity}
               blurStrength={settings.blurStrength}
               refractionStrength={settings.refractionStrength}
+              dispersionStrength={settings.dispersionStrength}
+              specularIntensity={settings.specularIntensity}
+              saturationBoost={settings.saturationBoost}
               cornerStyle={settings.cornerStyle}
               drawerAnimation={settings.drawerAnimation}
               motionFeel={settings.motionFeel}
@@ -1083,6 +1089,9 @@ export default function App() {
               glassOpacity={settings.glassOpacity}
               blurStrength={settings.blurStrength}
               refractionStrength={settings.refractionStrength}
+              dispersionStrength={settings.dispersionStrength}
+              specularIntensity={settings.specularIntensity}
+              saturationBoost={settings.saturationBoost}
               cornerStyle={settings.cornerStyle}
               motionFeel={settings.motionFeel}
               layoutKey={glassLayoutKey}
@@ -1128,10 +1137,23 @@ export default function App() {
                   glassOpacity: DEFAULT_SETTINGS.glassOpacity,
                   blurStrength: DEFAULT_SETTINGS.blurStrength,
                   refractionStrength: DEFAULT_SETTINGS.refractionStrength,
+                  dispersionStrength: DEFAULT_SETTINGS.dispersionStrength,
+                  specularIntensity: DEFAULT_SETTINGS.specularIntensity,
+                  saturationBoost: DEFAULT_SETTINGS.saturationBoost,
+                  shelfLength: DEFAULT_SETTINGS.shelfLength,
+                  shelfDepth: DEFAULT_SETTINGS.shelfDepth,
+                  shelfThickness: DEFAULT_SETTINGS.shelfThickness,
+                  shelfTilt: DEFAULT_SETTINGS.shelfTilt,
+                  shelfCustomMaterial: DEFAULT_SETTINGS.shelfCustomMaterial,
+                  shelfMaterial: DEFAULT_SETTINGS.shelfMaterial,
+                  shelfOpacity: DEFAULT_SETTINGS.shelfOpacity,
+                  shelfBlur: DEFAULT_SETTINGS.shelfBlur,
+                  shelfSpecular: DEFAULT_SETTINGS.shelfSpecular,
+                  waveIntensity: DEFAULT_SETTINGS.waveIntensity,
                   showReflection: DEFAULT_SETTINGS.showReflection,
                   showTooltips: DEFAULT_SETTINGS.showTooltips,
                 })
-                showToast('已恢复默认液态玻璃外观与动效')
+                showToast('已恢复默认液态玻璃与 3D 台面外观')
               }}
               onToggleAutoStart={async (enabled) => {
                 const res = await hostBridge.setAutoStart(enabled)
@@ -1164,6 +1186,9 @@ export default function App() {
               glassOpacity={settings.glassOpacity}
               blurStrength={settings.blurStrength}
               refractionStrength={settings.refractionStrength}
+              dispersionStrength={settings.dispersionStrength}
+              specularIntensity={settings.specularIntensity}
+              saturationBoost={settings.saturationBoost}
               cornerStyle={settings.cornerStyle}
               motionFeel={settings.motionFeel}
               layoutKey={glassLayoutKey}
@@ -1226,6 +1251,19 @@ export default function App() {
           glassOpacity={settings.glassOpacity}
           blurStrength={settings.blurStrength}
           refractionStrength={settings.refractionStrength}
+          dispersionStrength={settings.dispersionStrength}
+          specularIntensity={settings.specularIntensity}
+          saturationBoost={settings.saturationBoost}
+          shelfLength={settings.shelfLength}
+          shelfDepth={settings.shelfDepth}
+          shelfThickness={settings.shelfThickness}
+          shelfTilt={settings.shelfTilt}
+          shelfCustomMaterial={settings.shelfCustomMaterial}
+          shelfMaterial={settings.shelfMaterial}
+          shelfOpacity={settings.shelfOpacity}
+          shelfBlur={settings.shelfBlur}
+          shelfSpecular={settings.shelfSpecular}
+          waveIntensity={settings.waveIntensity}
           cornerStyle={settings.cornerStyle}
           baseIconSize={settings.iconSize}
           hoverEffect={settings.hoverEffect}
@@ -1280,9 +1318,12 @@ export default function App() {
               backdropUrl={backdropUrl}
               backdropMode={settings.backdropMode}
               viewport={viewport}
-              opacity={0.86}
+              opacity={Math.max(0.75, settings.glassOpacity)}
               blurStrength={settings.blurStrength}
               refractionStrength={settings.refractionStrength}
+              dispersionStrength={settings.dispersionStrength}
+              specularIntensity={settings.specularIntensity}
+              saturationBoost={settings.saturationBoost}
               roundedClass="rounded-2xl"
               onBoundsChange={schedulePushRects}
               contentClassName="p-3.5"

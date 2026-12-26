@@ -34,16 +34,15 @@ import { getCornerRadiusClass, getMotionFeel } from '../theme/designTokens'
 import { LiquidGlassSurface } from './LiquidGlassSurface'
 import { GroupFolderIcon, GROUP_COLOR_MAP } from './GroupFolderIcon'
 
-const WAVE_SPREAD = 136
-const WAVE_MAX_SCALE = 1.4
-const WAVE_PUSH_FACTOR = 0.4
-const WAVE_NEIGHBOR_RADIUS = WAVE_SPREAD * 1.85
-
-function bellWeight(distance: number): number {
-  const ad = Math.abs(distance)
-  if (ad >= WAVE_SPREAD) return 0
-  const c = Math.cos((ad / WAVE_SPREAD) * Math.PI * 0.5)
-  return c * c
+/**
+ * Smooth continuous Gaussian bell curve (RuanMei Desk / macOS Dock fluid rolling wave).
+ * Avoids abrupt edge cutoff while settling cleanly to exact 0 for distant icons.
+ */
+function gaussianWaveWeight(distance: number, sigma: number): number {
+  const d = distance / sigma
+  const raw = Math.exp(-0.5 * d * d)
+  if (raw <= 0.015) return 0
+  return (raw - 0.015) / 0.985
 }
 
 interface DockBarProps {
@@ -61,6 +60,19 @@ interface DockBarProps {
   glassOpacity: number
   blurStrength: number
   refractionStrength: number
+  dispersionStrength: number
+  specularIntensity: number
+  saturationBoost: number
+  shelfLength: number
+  shelfDepth: number
+  shelfThickness: number
+  shelfTilt: number
+  shelfCustomMaterial: boolean
+  shelfMaterial: GlassMaterial
+  shelfOpacity: number
+  shelfBlur: number
+  shelfSpecular: number
+  waveIntensity: number
   cornerStyle: CornerStyle
   baseIconSize: number
   hoverEffect: HoverEffect
@@ -87,6 +99,7 @@ interface SortableDockItemProps {
   restingCentersRef: React.MutableRefObject<number[]>
   mouseX: MotionValue<number>
   baseSize: number
+  waveIntensity: number
   hoverEffect: HoverEffect
   motionFeel: MotionFeel
   showReflection: boolean
@@ -108,6 +121,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     restingCentersRef,
     mouseX,
     baseSize,
+    waveIntensity,
     hoverEffect,
     motionFeel,
     showReflection,
@@ -134,7 +148,13 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
 
     const feel = getMotionFeel(motionFeel)
 
-    // Zero-rerender 3D tilt springs with crisp restDelta
+    // Wave parameters driven directly by user's waveIntensity slider (40%..160%)
+    const intensity = Math.max(0.4, Math.min(1.6, waveIntensity / 100))
+    const maxScale = 1 + 0.62 * intensity
+    const maxLift = 18 * intensity
+    const waveSigma = Math.max(62, baseSize * 1.48)
+
+    // Zero-rerender 3D tilt springs
     const rawTiltX = useMotionValue(0)
     const rawTiltY = useMotionValue(0)
     const tiltX = useSpring(rawTiltX, { stiffness: 320, damping: 22, restDelta: 0.05, restSpeed: 0.1 })
@@ -150,16 +170,16 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       id: entry.id,
     })
 
-    // 100% Pure-GPU 240fps macOS Wave:
-    // ZERO getBoundingClientRect() on mousemove + ZERO width/height/marginTop reflow!
+    // 100% Pure-GPU 240fps RuanMei Fluid Gaussian Wave:
+    // ZERO getBoundingClientRect() on mousemove + ZERO layout reflow!
     const isWave = hoverEffect === 'macos-wave'
 
     const rawScale = useTransform(mouseX, (mx) => {
       if (!isWave || isDragging || isSortingDock || !Number.isFinite(mx)) return 1
       const c = restingCentersRef.current[index]
       if (c === undefined) return 1
-      const w = bellWeight(mx - c)
-      return 1 + (WAVE_MAX_SCALE - 1) * w
+      const w = gaussianWaveWeight(mx - c, waveSigma)
+      return 1 + (maxScale - 1) * w
     })
     const waveScale = useSpring(rawScale, feel.dockSpring)
 
@@ -167,7 +187,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       if (!isWave || isDragging || isSortingDock || !Number.isFinite(mx)) return 0
       const c = restingCentersRef.current[index]
       if (c === undefined) return 0
-      return -4 * bellWeight(mx - c)
+      return -maxLift * gaussianWaveWeight(mx - c, waveSigma)
     })
     const waveLiftY = useSpring(rawLiftY, {
       ...feel.dockSpring,
@@ -175,40 +195,44 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       restSpeed: 0.4,
     })
 
-    // Locally attenuated pure-GPU horizontal neighbor push:
-    // keeps nearby neighbors collision-free while distant icons stay rock-steady & edge icons never clip the divider!
+    // Exact zero-collision horizontal neighbor parting:
+    // icons part cleanly like beads on a liquid wave without crowding or clipping!
     const rawPushX = useTransform(mouseX, (mx) => {
       if (!isWave || isDragging || isSortingDock || !Number.isFinite(mx)) return 0
       const centers = restingCentersRef.current
-      const myCenter = centers[index]
-      if (centers.length <= 1 || myCenter === undefined) return 0
+      if (centers.length <= 1 || centers[index] === undefined) return 0
 
-      const distMe = Math.abs(mx - myCenter)
-      if (distMe >= WAVE_NEIGHBOR_RADIUS) return 0
-      const attenCos = Math.cos((distMe / WAVE_NEIGHBOR_RADIUS) * Math.PI * 0.5)
-      const attenuation = attenCos * attenCos
-
-      const extraUnit = baseSize * (WAVE_MAX_SCALE - 1) * WAVE_PUSH_FACTOR
+      const extraUnit = baseSize * (maxScale - 1)
       let leftSum = 0
       let rightSum = 0
       for (let j = 0; j < centers.length; j++) {
         if (j === index) continue
-        const w = bellWeight(mx - centers[j])
+        const w = gaussianWaveWeight(mx - centers[j], waveSigma)
         if (w <= 0) continue
         if (j < index) leftSum += extraUnit * w
         else rightSum += extraUnit * w
       }
-      let shift = (leftSum - rightSum) * 0.5 * attenuation
-      // Soft clamp outward drift on first/last Dock items so they stay cleanly inside the glass pill & divider cushion
-      if (index === 0 && shift < -8) shift = -8
-      if (index === centers.length - 1 && shift > 8) shift = 8
-      return shift
+      return (leftSum - rightSum) * 0.52
     })
     const wavePushX = useSpring(rawPushX, {
       ...feel.dockSpring,
       restDelta: 0.15,
       restSpeed: 0.4,
     })
+
+    // Physical tabletop shadow & reflection coupling driven directly by waveLiftY (pure GPU!)
+    const shadowScaleX = useTransform(waveLiftY, [0, -maxLift], [1, 1.42])
+    const shadowOpacity = useTransform(
+      waveLiftY,
+      [0, -maxLift],
+      [isLight ? 0.28 : 0.62, isLight ? 0.08 : 0.14]
+    )
+    const reflectionShiftY = useTransform(waveLiftY, [0, -maxLift], [0, Math.round(maxLift * 0.34)])
+    const reflectionOpacity = useTransform(
+      waveLiftY,
+      [0, -maxLift],
+      [isShelf ? 0.52 : 0.36, isShelf ? 0.16 : 0.12]
+    )
 
     const setSlotMergedRef = (el: HTMLDivElement | null) => {
       slotRef.current = el
@@ -224,7 +248,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
         bounceTimerRef.current = window.setTimeout(() => {
           setBouncing(false)
           bounceTimerRef.current = null
-        }, 420)
+        }, 520)
       }
       const restingX =
         restingCentersRef.current[index] ??
@@ -279,7 +303,6 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       }
     }
 
-    // Seamless current-state takeoff using [null, ...] — ZERO snap-jump on interrupt/click!
     const getHoverTarget = () => {
       if (!hovered || isDragging || isSortingDock) {
         return { y: 0, scaleX: 1, scaleY: 1 }
@@ -287,32 +310,33 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       switch (hoverEffect) {
         case 'jelly-bounce':
           return jellySettled
-            ? { y: -11, scaleX: 1.08, scaleY: 1.08 }
+            ? { y: -12, scaleX: 1.09, scaleY: 1.09 }
             : {
-                y: -11,
-                scaleX: [null, 1.16, 0.94, 1.08],
-                scaleY: [null, 0.88, 1.16, 1.08],
+                y: -12,
+                scaleX: [null, 1.18, 0.93, 1.09],
+                scaleY: [null, 0.86, 1.17, 1.09],
               }
         case 'float-glow':
-          return { y: -9, scaleX: 1.09, scaleY: 1.09 }
+          return { y: -10, scaleX: 1.1, scaleY: 1.1 }
         case 'tilt-3d':
-          return { y: -7, scaleX: 1.14, scaleY: 1.14 }
+          return { y: -8, scaleX: 1.15, scaleY: 1.15 }
         case 'minimal-scale':
-          return { y: -3, scaleX: 1.11, scaleY: 1.11 }
+          return { y: -4, scaleX: 1.12, scaleY: 1.12 }
         default:
           return { y: 0, scaleX: 1, scaleY: 1 }
       }
     }
 
+    // Classic RuanMei / macOS crisp double-hop launch feedback
     const getNonWaveAnimate = () => {
       if (bouncing) {
         const rest = getHoverTarget()
         const restY = typeof rest.y === 'number' ? rest.y : 0
         const restS = typeof rest.scaleX === 'number' ? rest.scaleX : 1.08
         return {
-          y: [null, restY - 11, restY + 1, restY],
-          scaleX: [null, restS * 1.06, restS * 0.97, restS],
-          scaleY: [null, restS * 1.06, restS * 0.97, restS],
+          y: [null, restY - 15, restY - 1, restY - 7, restY],
+          scaleX: [null, restS * 1.06, restS * 0.96, restS * 1.03, restS],
+          scaleY: [null, restS * 1.06, restS * 0.96, restS * 1.03, restS],
         }
       }
       return getHoverTarget()
@@ -321,7 +345,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     const sortableStyle: React.CSSProperties = {
       transform: CSS.Transform.toString(transform),
       transition,
-      zIndex: isDragging ? 40 : hovered ? 20 : 1,
+      zIndex: isDragging ? 40 : hovered ? 25 : 1,
       opacity: isDragging ? 0.6 : 1,
       perspective: hoverEffect === 'tilt-3d' ? 420 : undefined,
     }
@@ -459,14 +483,17 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
               animate={
                 isWave
                   ? bouncing
-                    ? { scaleX: [null, 1.12, 0.97, 1], scaleY: [null, 1.12, 0.97, 1] }
+                    ? {
+                        scaleX: [null, 1.14, 0.94, 1.07, 1],
+                        scaleY: [null, 1.14, 0.94, 1.07, 1],
+                      }
                     : { scaleX: 1, scaleY: 1 }
                   : getNonWaveAnimate()
               }
-              whileTap={{ scaleX: 0.88, scaleY: 0.88, transition: { duration: 0.08 } }}
+              whileTap={{ scaleX: 0.87, scaleY: 0.87, transition: { duration: 0.08 } }}
               transition={
                 bouncing
-                  ? { duration: 0.36, times: [0, 0.38, 0.72, 1], ease: 'easeInOut' }
+                  ? { duration: 0.48, times: [0, 0.28, 0.55, 0.78, 1], ease: 'easeInOut' }
                   : hoverEffect === 'jelly-bounce' && hovered
                     ? {
                         y: { type: 'spring', ...feel.spring },
@@ -485,33 +512,45 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
             </motion.button>
           </div>
 
-          {/* Grounded tabletop contact shadow in 3D glass-shelf mode */}
+          {/* Grounded tabletop contact shadow — widens & softens dynamically as icon rises on wave crest! */}
           {isShelf && (
-            <div
+            <motion.div
               aria-hidden="true"
-              className="pointer-events-none absolute -bottom-[1px] rounded-full blur-[2.5px] transition-opacity duration-200"
+              className="pointer-events-none absolute bottom-[14px] rounded-full blur-[2.5px]"
               style={{
                 width: Math.round(baseSize * 0.72),
                 height: 4,
-                opacity: hovered ? 0.18 : isLight ? 0.24 : 0.56,
-                background: isLight ? 'rgba(15,23,42,0.55)' : 'rgba(0,0,0,0.85)',
+                scaleX: isWave ? shadowScaleX : hovered ? 1.25 : 1,
+                opacity: isWave ? shadowOpacity : hovered ? 0.16 : isLight ? 0.28 : 0.6,
+                background: isLight ? 'rgba(15,23,42,0.58)' : 'rgba(0,0,0,0.9)',
+                willChange: 'transform, opacity',
               }}
             />
           )}
 
-          {/* GPU-isolated upright-masked bottom reflection */}
+          {/* GPU-isolated upright-masked bottom reflection — glides & fades naturally with wave elevation! */}
           {showReflection && (
-            <div
+            <motion.div
               aria-hidden="true"
-              className={`pointer-events-none relative -mt-[1px] overflow-hidden transition-opacity duration-200 ${
-                isShelf ? 'h-[11px]' : 'h-[8px]'
+              className={`pointer-events-none relative -mt-[1px] overflow-hidden ${
+                isShelf ? 'h-[12px]' : 'h-[8px]'
               }`}
               style={{
                 width: Math.round(baseSize * 0.84),
-                opacity: hovered ? (isShelf ? 0.2 : 0.16) : isShelf ? 0.48 : 0.36,
-                maskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.82) 0%, transparent 100%)',
-                WebkitMaskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.82) 0%, transparent 100%)',
+                y: isWave ? reflectionShiftY : 0,
+                opacity: isWave
+                  ? reflectionOpacity
+                  : hovered
+                    ? isShelf
+                      ? 0.2
+                      : 0.16
+                    : isShelf
+                      ? 0.5
+                      : 0.36,
+                maskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.84) 0%, transparent 100%)',
+                WebkitMaskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.84) 0%, transparent 100%)',
                 contain: 'strict',
+                willChange: 'transform, opacity',
               }}
             >
               <div
@@ -547,7 +586,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
                   />
                 )}
               </div>
-            </div>
+            </motion.div>
           )}
 
           {/* Active luminous indicator pill */}
@@ -586,6 +625,19 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     glassOpacity,
     blurStrength,
     refractionStrength,
+    dispersionStrength,
+    specularIntensity,
+    saturationBoost,
+    shelfLength,
+    shelfDepth,
+    shelfThickness,
+    shelfTilt,
+    shelfCustomMaterial,
+    shelfMaterial,
+    shelfOpacity,
+    shelfBlur,
+    shelfSpecular,
+    waveIntensity,
     cornerStyle,
     baseIconSize,
     hoverEffect,
@@ -615,8 +667,10 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     const slotElsRef = useRef<(HTMLDivElement | null)[]>([])
     const restingCentersRef = useRef<number[]>([])
     const dockLeftRef = useRef<number>(0)
+    const dockWidthRef = useRef<number>(360)
     const tooltipVisibleRef = useRef(false)
     const hideTooltipTimerRef = useRef<number | null>(null)
+    const tablePoolRef = useRef<HTMLDivElement | null>(null)
 
     useEffect(() => {
       return () => {
@@ -626,10 +680,53 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
 
     const isLight = resolvedMode === 'light'
     const isShelf = dockStyle === 'glass-shelf'
+    const isWave = hoverEffect === 'macos-wave'
     const roundedClass = getCornerRadiusClass(cornerStyle, 'dock')
     const feel = getMotionFeel(motionFeel)
 
-    // Single-instance spring-gliding Tooltip X (relative to dock wrapper center/left)
+    const intensity = Math.max(0.4, Math.min(1.6, waveIntensity / 100))
+    const maxScale = 1 + 0.62 * intensity
+    const maxLift = 18 * intensity
+    const waveSigma = Math.max(62, baseIconSize * 1.48)
+
+    // Smooth GPU push for right-side divider & utility buttons so rightmost magnified icon never crowds them!
+    const rawUtilityPushX = useTransform(mouseX, (mx) => {
+      if (!isWave || isSortingDock || !Number.isFinite(mx)) return 0
+      const centers = restingCentersRef.current
+      if (centers.length === 0) return 0
+      const extraUnit = baseIconSize * (maxScale - 1)
+      let sum = 0
+      for (let j = 0; j < centers.length; j++) {
+        sum += extraUnit * gaussianWaveWeight(mx - centers[j], waveSigma)
+      }
+      return Math.min(28, sum * 0.38)
+    })
+    const utilityPushX = useSpring(rawUtilityPushX, {
+      ...feel.dockSpring,
+      restDelta: 0.15,
+      restSpeed: 0.4,
+    })
+
+    // Subtle pure-GPU horizontal breathing of the 3D glass tabletop / pill under the wave (0 layout reflow!)
+    const rawDeckBreathScaleX = useTransform(mouseX, (mx) => {
+      if (!isWave || isSortingDock || !Number.isFinite(mx)) return 1
+      const centers = restingCentersRef.current
+      if (centers.length === 0) return 1
+      const extraUnit = baseIconSize * (maxScale - 1)
+      let totalExtra = 0
+      for (let j = 0; j < centers.length; j++) {
+        totalExtra += extraUnit * gaussianWaveWeight(mx - centers[j], waveSigma)
+      }
+      const baseW = Math.max(220, dockWidthRef.current)
+      return 1 + Math.min(0.14, (totalExtra * 0.72) / baseW)
+    })
+    const deckBreathScaleX = useSpring(rawDeckBreathScaleX, {
+      ...feel.dockSpring,
+      restDelta: 0.001,
+      restSpeed: 0.005,
+    })
+
+    // Single-instance spring-gliding Tooltip X
     const rawTooltipX = useMotionValue(0)
     const smoothTooltipX = useSpring(rawTooltipX, {
       stiffness: 460,
@@ -641,7 +738,9 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     const measureRestingCenters = useCallback(() => {
       const dockEl = dockRef.current
       if (dockEl) {
-        dockLeftRef.current = dockEl.getBoundingClientRect().left
+        const dr = dockEl.getBoundingClientRect()
+        dockLeftRef.current = dr.left
+        dockWidthRef.current = dr.width
       }
       const next: number[] = []
       for (let i = 0; i < items.length; i++) {
@@ -662,13 +761,23 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         cancelAnimationFrame(raf)
         window.removeEventListener('resize', measureRestingCenters)
       }
-    }, [measureRestingCenters, items, baseIconSize, cornerStyle, dockStyle])
+    }, [
+      measureRestingCenters,
+      items,
+      baseIconSize,
+      cornerStyle,
+      dockStyle,
+      shelfLength,
+      shelfDepth,
+      shelfThickness,
+      shelfTilt,
+    ])
 
     useEffect(() => {
       onBoundsChange?.()
-    }, [dockStyle, onBoundsChange])
+    }, [dockStyle, shelfLength, shelfDepth, shelfThickness, shelfTilt, onBoundsChange])
 
-    // Register resting center getter for every group so GroupDrawer pointer arrow never drifts mid-wave
+    // Register resting center getter for every group
     useEffect(() => {
       const groupIds: string[] = []
       items.forEach((entry, idx) => {
@@ -695,8 +804,6 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
       slotElsRef.current[index] = el
     }, [])
 
-    // Permanently stable callback -> never breaks React.memo(SortableDockItem);
-    // 75ms leave grace bridges the 10px icon gap so single Tooltip glides smoothly without flash-unmount!
     const handleHoverChange = useCallback(
       (entry: DockEntry | null, idx: number) => {
         if (hideTooltipTimerRef.current) {
@@ -748,10 +855,21 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
 
     const showSingleTooltip =
       showTooltips && Boolean(hoveredTooltip) && !isSortingDock && !hasOpenOverlay
-    const tooltipTopOffset =
-      hoverEffect === 'macos-wave'
-        ? -(Math.round(baseIconSize * (WAVE_MAX_SCALE - 1)) + 34)
-        : -(Math.round(baseIconSize * 0.14) + 32)
+    const tooltipTopOffset = isWave
+      ? -(Math.round(baseIconSize * (maxScale - 1) + maxLift) + 28)
+      : -(Math.round(baseIconSize * 0.16) + 34)
+
+    // Effective material & optical params for the 3D Glass Tabletop (follows global or independent custom!)
+    const activeShelfMaterial = shelfCustomMaterial ? shelfMaterial : material
+    const activeShelfOpacity = shelfCustomMaterial ? shelfOpacity : glassOpacity
+    const activeShelfBlur = shelfCustomMaterial ? shelfBlur : blurStrength
+    const activeShelfSpecular = shelfCustomMaterial ? shelfSpecular : specularIntensity
+
+    const horizontalShelfPad = Math.max(16, Math.min(96, Math.round(shelfLength)))
+    const safeDepth = Math.max(32, Math.min(92, Math.round(shelfDepth)))
+    const safeThickness = Math.max(2, Math.min(18, Math.round(shelfThickness)))
+    const safeTilt = Math.max(24, Math.min(64, Math.round(shelfTilt)))
+    const shelfTotalHeight = safeDepth + safeThickness
 
     const dockItemsContent = (
       <>
@@ -786,6 +904,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
                     restingCentersRef={restingCentersRef}
                     mouseX={mouseX}
                     baseSize={baseIconSize}
+                    waveIntensity={waveIntensity}
                     hoverEffect={hoverEffect}
                     motionFeel={motionFeel}
                     showReflection={showReflection}
@@ -805,80 +924,94 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
           </SortableContext>
         </DndContext>
 
-        {/* Glass hairline divider with generous left cushion for magnified last icon */}
-        <div
-          className={`ml-2.5 mr-1 self-end mb-[18px] h-7 w-[1px] rounded-full ${
-            isLight ? 'bg-slate-900/18' : 'bg-white/24'
-          }`}
-        />
-
-        {/* Minimal utility buttons */}
-        <div className="flex items-center gap-1.5 self-end pb-[12px]">
-          <motion.button
-            type="button"
-            whileHover={{ scale: 1.12, y: -2 }}
-            whileTap={{ scale: 0.9 }}
-            transition={{ type: 'spring', ...feel.spring }}
-            onClick={(e) => {
-              e.stopPropagation()
-              onQuickAddGroup()
-            }}
-            title="新建分组"
-            className={`w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
-              isLight
-                ? 'bg-white/55 hover:bg-white/80 text-slate-800 border border-white/70 shadow-xs'
-                : 'bg-white/12 hover:bg-white/22 text-white/90 border border-white/18 shadow-xs'
+        {/* Right-side divider + utility buttons glide gracefully out of the wave's way */}
+        <motion.div
+          style={isWave ? { x: utilityPushX, willChange: 'transform' } : undefined}
+          className="flex items-end"
+        >
+          <div
+            className={`ml-2.5 mr-2 self-end mb-[18px] h-7 w-[1px] rounded-full ${
+              isLight ? 'bg-slate-900/18' : 'bg-white/24'
             }`}
-          >
-            <Plus className="w-4 h-4" strokeWidth={2.2} />
-          </motion.button>
+          />
 
-          <motion.button
-            type="button"
-            whileHover={{ scale: 1.12, y: -2 }}
-            whileTap={{ scale: 0.9 }}
-            transition={{ type: 'spring', ...feel.spring }}
-            onClick={(e) => {
-              e.stopPropagation()
-              onToggleSettings()
-            }}
-            title="材质、动效与设置"
-            className={`w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
-              settingsOpen
-                ? 'bg-sky-500/92 text-white shadow-[0_0_14px_rgba(56,189,248,0.58)]'
-                : isLight
+          <div className="flex items-center gap-1.5 self-end pb-[12px]">
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.12, y: -2 }}
+              whileTap={{ scale: 0.9 }}
+              transition={{ type: 'spring', ...feel.spring }}
+              onClick={(e) => {
+                e.stopPropagation()
+                onQuickAddGroup()
+              }}
+              title="新建分组"
+              className={`w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
+                isLight
                   ? 'bg-white/55 hover:bg-white/80 text-slate-800 border border-white/70 shadow-xs'
                   : 'bg-white/12 hover:bg-white/22 text-white/90 border border-white/18 shadow-xs'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4" strokeWidth={2} />
-          </motion.button>
-        </div>
+              }`}
+            >
+              <Plus className="w-4 h-4" strokeWidth={2.2} />
+            </motion.button>
+
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.12, y: -2 }}
+              whileTap={{ scale: 0.9 }}
+              transition={{ type: 'spring', ...feel.spring }}
+              onClick={(e) => {
+                e.stopPropagation()
+                onToggleSettings()
+              }}
+              title="材质、动效与设置"
+              className={`w-9 h-9 rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
+                settingsOpen
+                  ? 'bg-sky-500/92 text-white shadow-[0_0_14px_rgba(56,189,248,0.58)]'
+                  : isLight
+                    ? 'bg-white/55 hover:bg-white/80 text-slate-800 border border-white/70 shadow-xs'
+                    : 'bg-white/12 hover:bg-white/22 text-white/90 border border-white/18 shadow-xs'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4" strokeWidth={2} />
+            </motion.button>
+          </div>
+        </motion.div>
       </>
     )
 
     const shelfFrontEdgeBackground =
-      material === 'liquid-prism' || material === 'aurora-prism'
+      activeShelfMaterial === 'liquid-prism' ||
+      activeShelfMaterial === 'aurora-prism' ||
+      dispersionStrength >= 55
         ? isLight
-          ? 'linear-gradient(90deg, rgba(186,230,253,0.92) 0%, rgba(255,255,255,0.95) 36%, rgba(233,213,255,0.92) 70%, rgba(251,207,232,0.92) 100%)'
-          : 'linear-gradient(90deg, rgba(56,189,248,0.62) 0%, rgba(255,255,255,0.58) 38%, rgba(167,139,250,0.62) 72%, rgba(244,114,182,0.56) 100%)'
-        : material === 'liquid-mercury'
+          ? 'linear-gradient(90deg, rgba(186,230,253,0.92) 0%, rgba(255,255,255,0.96) 36%, rgba(233,213,255,0.92) 70%, rgba(251,207,232,0.92) 100%)'
+          : 'linear-gradient(90deg, rgba(56,189,248,0.68) 0%, rgba(255,255,255,0.64) 38%, rgba(167,139,250,0.68) 72%, rgba(244,114,182,0.62) 100%)'
+        : activeShelfMaterial === 'liquid-mercury'
           ? isLight
-            ? 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(203,213,225,0.88) 100%)'
-            : 'linear-gradient(180deg, rgba(248,250,252,0.72) 0%, rgba(100,116,139,0.52) 100%)'
-          : material === 'obsidian-ceramic'
+            ? 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(203,213,225,0.9) 100%)'
+            : 'linear-gradient(180deg, rgba(248,250,252,0.78) 0%, rgba(100,116,139,0.56) 100%)'
+          : activeShelfMaterial === 'obsidian-ceramic'
             ? isLight
-              ? 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(215,222,232,0.94) 100%)'
-              : 'linear-gradient(180deg, rgba(64,68,78,0.94) 0%, rgba(18,20,25,0.98) 100%)'
+              ? 'linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(215,222,232,0.95) 100%)'
+              : 'linear-gradient(180deg, rgba(64,68,78,0.95) 0%, rgba(18,20,25,0.98) 100%)'
             : isLight
-              ? 'linear-gradient(180deg, rgba(255,255,255,0.95) 0%, rgba(218,234,252,0.76) 100%)'
-              : 'linear-gradient(180deg, rgba(255,255,255,0.54) 0%, rgba(148,186,232,0.28) 55%, rgba(15,23,42,0.68) 100%)'
+              ? 'linear-gradient(180deg, rgba(255,255,255,0.96) 0%, rgba(218,234,252,0.78) 58%, rgba(186,214,244,0.88) 100%)'
+              : 'linear-gradient(180deg, rgba(255,255,255,0.58) 0%, rgba(148,186,232,0.3) 52%, rgba(15,23,42,0.72) 100%)'
 
     return (
       <div
-        onMouseMove={(e) => mouseX.set(e.clientX)}
+        onMouseMove={(e) => {
+          mouseX.set(e.clientX)
+          if (tablePoolRef.current) {
+            const relX = e.clientX - dockLeftRef.current - 90
+            tablePoolRef.current.style.opacity = '1'
+            tablePoolRef.current.style.transform = `translate3d(${relX}px, 0, 0)`
+          }
+        }}
         onMouseLeave={() => {
           mouseX.set(Infinity)
+          if (tablePoolRef.current) tablePoolRef.current.style.opacity = '0'
           if (hideTooltipTimerRef.current) {
             window.clearTimeout(hideTooltipTimerRef.current)
             hideTooltipTimerRef.current = null
@@ -910,7 +1043,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         }}
         className="relative flex items-end justify-center"
       >
-        {/* Single-instance spring-gliding Tooltip (zero mount/unmount churn when sweeping across icons!) */}
+        {/* Single-instance spring-gliding Tooltip */}
         <AnimatePresence>
           {showSingleTooltip && hoveredTooltip && (
             <motion.div
@@ -943,47 +1076,51 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         </AnimatePresence>
 
         {isShelf ? (
-          /* === 3D Glass Tabletop Shelf Mode (classic 软媒桌面 glass desk feel, icons standing ON TOP) === */
-          <div
-            ref={dockRef}
-            className="relative flex items-end justify-center"
-          >
-            {/* 3D Perspective Glass Table Deck behind lower half of icons */}
-            <div
+          /* === 3D Glass Tabletop Shelf Mode (fully customizable length, depth, thickness, tilt, material) === */
+          <div ref={dockRef} className="relative flex items-end justify-center">
+            {/* 3D Perspective Glass Table Deck behind lower half of icons (subtle GPU scaleX wave breathing) */}
+            <motion.div
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 bottom-0"
               style={{
-                height: Math.round(baseIconSize * 0.62 + 18),
+                height: shelfTotalHeight,
                 perspective: '420px',
                 perspectiveOrigin: '50% 100%',
+                scaleX: isWave ? deckBreathScaleX : 1,
+                transformOrigin: '50% 100%',
+                willChange: 'transform',
               }}
             >
               {/* Soft grounded tabletop drop shadow */}
               <div
                 className="absolute inset-x-3 -bottom-2 h-4 rounded-full blur-md"
                 style={{
-                  background: isLight ? 'rgba(15,23,42,0.22)' : 'rgba(0,0,0,0.62)',
+                  background: isLight ? 'rgba(15,23,42,0.22)' : 'rgba(0,0,0,0.66)',
                 }}
               />
 
               {/* Tilted 3D LiquidGlass Tabletop Surface */}
               <div
-                className="absolute inset-x-0 bottom-[6px]"
+                className="absolute inset-x-0"
                 style={{
-                  height: '126%',
-                  transform: 'rotateX(48deg)',
+                  bottom: safeThickness,
+                  height: Math.round(safeDepth * 1.28),
+                  transform: `rotateX(${safeTilt}deg)`,
                   transformOrigin: '50% 100%',
                 }}
               >
                 <LiquidGlassSurface
-                  material={material}
+                  material={activeShelfMaterial}
                   resolvedMode={resolvedMode}
                   backdropUrl={backdropUrl}
                   backdropMode={backdropMode}
                   viewport={viewport}
-                  opacity={glassOpacity}
-                  blurStrength={blurStrength}
+                  opacity={activeShelfOpacity}
+                  blurStrength={activeShelfBlur}
                   refractionStrength={refractionStrength}
+                  dispersionStrength={dispersionStrength}
+                  specularIntensity={activeShelfSpecular}
+                  saturationBoost={saturationBoost}
                   roundedClass="rounded-t-[18px] rounded-b-[10px]"
                   layoutKey={layoutKey}
                   paused={paused}
@@ -993,34 +1130,66 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
                       ? 'ring-2 ring-sky-400/90 shadow-[0_0_28px_rgba(56,189,248,0.45)]'
                       : ''
                   }`}
-                  contentClassName="w-full h-full"
+                  contentClassName="w-full h-full relative overflow-hidden rounded-[inherit]"
                 >
-                  {/* Specular tabletop sheen line across the horizontal glass deck */}
+                  {/* Specular tabletop sheen line across horizontal glass deck */}
                   <div
                     className="w-full h-full"
                     style={{
+                      opacity: Math.min(1, activeShelfSpecular / 100),
                       background: isLight
-                        ? 'linear-gradient(180deg, rgba(255,255,255,0.46) 0%, rgba(255,255,255,0.06) 46%, rgba(255,255,255,0.28) 100%)'
-                        : 'linear-gradient(180deg, rgba(255,255,255,0.2) 0%, rgba(255,255,255,0.02) 48%, rgba(255,255,255,0.14) 100%)',
+                        ? 'linear-gradient(180deg, rgba(255,255,255,0.48) 0%, rgba(255,255,255,0.06) 46%, rgba(255,255,255,0.3) 100%)'
+                        : 'linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.02) 48%, rgba(255,255,255,0.16) 100%)',
+                    }}
+                  />
+
+                  {/* RuanMei-style tabletop cursor light pool gliding directly beneath the wave crest */}
+                  <div
+                    ref={tablePoolRef}
+                    className="pointer-events-none absolute top-0 bottom-0 left-0 w-[180px] transition-opacity duration-200"
+                    style={{
+                      opacity: 0,
+                      willChange: 'transform, opacity',
+                      background: isLight
+                        ? 'radial-gradient(ellipse at 50% 60%, rgba(255,255,255,0.82) 0%, rgba(186,230,253,0.3) 45%, transparent 72%)'
+                        : 'radial-gradient(ellipse at 50% 60%, rgba(255,255,255,0.34) 0%, rgba(125,211,252,0.18) 45%, transparent 72%)',
                     }}
                   />
                 </LiquidGlassSurface>
               </div>
 
-              {/* Polished 6px Front Cut-Glass Thickness Bevel Edge */}
+              {/* Polished Front Cut-Glass Thickness Bevel Edge (customizable 2px..18px!) */}
               <div
-                className="absolute inset-x-[1px] bottom-0 h-[6px] rounded-b-[9px] rounded-t-[2px]"
+                className="absolute inset-x-[1px] bottom-0 rounded-b-[10px] rounded-t-[2px] overflow-hidden"
                 style={{
+                  height: safeThickness,
                   background: shelfFrontEdgeBackground,
                   boxShadow: isLight
-                    ? 'inset 0 1px 0 rgba(255,255,255,0.96), 0 4px 12px rgba(15,23,42,0.18)'
-                    : 'inset 0 1px 0 rgba(255,255,255,0.72), 0 6px 18px rgba(0,0,0,0.65)',
+                    ? 'inset 0 1px 0 rgba(255,255,255,0.98), inset 0 -1px 0 rgba(148,163,184,0.35), 0 4px 12px rgba(15,23,42,0.18)'
+                    : 'inset 0 1px 0 rgba(255,255,255,0.78), inset 0 -1px 0 rgba(0,0,0,0.45), 0 6px 18px rgba(0,0,0,0.68)',
                 }}
-              />
-            </div>
+              >
+                {/* Internal cut-glass crystal refraction highlight band */}
+                <div
+                  className="w-full h-[42%]"
+                  style={{
+                    opacity: Math.min(1, activeShelfSpecular / 100),
+                    background:
+                      'linear-gradient(90deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.72) 50%, rgba(255,255,255,0.18) 100%)',
+                  }}
+                />
+              </div>
+            </motion.div>
 
             {/* Standing Foreground Icons on top of the 3D glass table */}
-            <div className="relative z-10 flex items-end gap-2.5 px-7 pt-1 pb-[8px]">
+            <div
+              className="relative z-10 flex items-end gap-2.5 pt-1"
+              style={{
+                paddingLeft: horizontalShelfPad,
+                paddingRight: horizontalShelfPad,
+                paddingBottom: Math.max(8, safeThickness + 2),
+              }}
+            >
               {dockItemsContent}
             </div>
           </div>
@@ -1036,6 +1205,9 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
             opacity={glassOpacity}
             blurStrength={blurStrength}
             refractionStrength={refractionStrength}
+            dispersionStrength={dispersionStrength}
+            specularIntensity={specularIntensity}
+            saturationBoost={saturationBoost}
             roundedClass={roundedClass}
             layoutKey={layoutKey}
             paused={paused}
@@ -1044,7 +1216,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
             className={`transition-shadow duration-200 ${
               dragFileOverDock ? 'ring-2 ring-sky-400/90 shadow-[0_0_28px_rgba(56,189,248,0.45)]' : ''
             }`}
-            contentClassName="flex items-end gap-2.5 px-4.5 pt-2.5 pb-1.5"
+            contentClassName="flex items-end gap-2.5 px-5 pt-2.5 pb-1.5"
           >
             {dockItemsContent}
           </LiquidGlassSurface>

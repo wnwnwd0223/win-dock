@@ -123,13 +123,52 @@ public class DockSettings
     public int BottomMargin { get; set; } = 12;
 
     [JsonPropertyName("glassOpacity")]
-    public double GlassOpacity { get; set; } = 0.42;
+    public double GlassOpacity { get; set; } = 0.28;
 
     [JsonPropertyName("blurStrength")]
-    public int BlurStrength { get; set; } = 14;
+    public int BlurStrength { get; set; } = 6;
 
     [JsonPropertyName("refractionStrength")]
-    public int RefractionStrength { get; set; } = 20;
+    public int RefractionStrength { get; set; } = 24;
+
+    [JsonPropertyName("dispersionStrength")]
+    public int DispersionStrength { get; set; } = 26;
+
+    [JsonPropertyName("specularIntensity")]
+    public int SpecularIntensity { get; set; } = 115;
+
+    [JsonPropertyName("saturationBoost")]
+    public int SaturationBoost { get; set; } = 220;
+
+    [JsonPropertyName("shelfLength")]
+    public int ShelfLength { get; set; } = 32;
+
+    [JsonPropertyName("shelfDepth")]
+    public int ShelfDepth { get; set; } = 54;
+
+    [JsonPropertyName("shelfThickness")]
+    public int ShelfThickness { get; set; } = 7;
+
+    [JsonPropertyName("shelfTilt")]
+    public int ShelfTilt { get; set; } = 48;
+
+    [JsonPropertyName("shelfCustomMaterial")]
+    public bool ShelfCustomMaterial { get; set; } = false;
+
+    [JsonPropertyName("shelfMaterial")]
+    public string ShelfMaterial { get; set; } = "ios-liquid";
+
+    [JsonPropertyName("shelfOpacity")]
+    public double ShelfOpacity { get; set; } = 0.28;
+
+    [JsonPropertyName("shelfBlur")]
+    public int ShelfBlur { get; set; } = 6;
+
+    [JsonPropertyName("shelfSpecular")]
+    public int ShelfSpecular { get; set; } = 115;
+
+    [JsonPropertyName("waveIntensity")]
+    public int WaveIntensity { get; set; } = 100;
 }
 
 public class DockConfig
@@ -268,6 +307,15 @@ public static class ConfigStore
         {
             cfg.Settings.DockStyle = "glass-shelf";
         }
+        if (string.IsNullOrWhiteSpace(cfg.Settings.ShelfMaterial) || cfg.Settings.ShelfMaterial == "liquid-glass")
+        {
+            cfg.Settings.ShelfMaterial = "ios-liquid";
+        }
+        if (cfg.Settings.SaturationBoost < 80) cfg.Settings.SaturationBoost = 220;
+        if (cfg.Settings.ShelfDepth < 32) cfg.Settings.ShelfDepth = 54;
+        if (cfg.Settings.ShelfThickness < 2) cfg.Settings.ShelfThickness = 7;
+        if (cfg.Settings.ShelfTilt < 24) cfg.Settings.ShelfTilt = 48;
+        if (cfg.Settings.WaveIntensity < 40) cfg.Settings.WaveIntensity = 100;
     }
 
     public static void Save(string configPath, DockConfig config)

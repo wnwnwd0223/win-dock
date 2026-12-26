@@ -27,6 +27,9 @@ interface ScanImportOverlayProps {
   glassOpacity: number
   blurStrength: number
   refractionStrength: number
+  dispersionStrength: number
+  specularIntensity: number
+  saturationBoost: number
   cornerStyle: CornerStyle
   motionFeel: MotionFeel
   layoutKey?: string | number
@@ -48,6 +51,9 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
   glassOpacity,
   blurStrength,
   refractionStrength,
+  dispersionStrength,
+  specularIntensity,
+  saturationBoost,
   cornerStyle,
   motionFeel,
   layoutKey,
@@ -141,6 +147,9 @@ export const ScanImportOverlay: React.FC<ScanImportOverlayProps> = ({
         opacity={glassOpacity}
         blurStrength={blurStrength}
         refractionStrength={refractionStrength}
+        dispersionStrength={dispersionStrength}
+        specularIntensity={specularIntensity}
+        saturationBoost={saturationBoost}
         roundedClass={roundedClass}
         layoutKey={layoutKey}
         onBoundsChange={onBoundsChange}

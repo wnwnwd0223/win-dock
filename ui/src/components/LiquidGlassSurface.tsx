@@ -16,6 +16,9 @@ interface LiquidGlassSurfaceProps {
   opacity?: number
   blurStrength?: number
   refractionStrength?: number
+  dispersionStrength?: number
+  specularIntensity?: number
+  saturationBoost?: number
   className?: string
   contentClassName?: string
   roundedClass?: string
@@ -84,12 +87,11 @@ function getConvexLensMapUrl(): string {
       let bezelMag = 0
       if (distFromEdge < bezelWidth) {
         const t = 1 - distFromEdge / bezelWidth
-        bezelMag = Math.sin(t * Math.PI * 0.5) * Math.pow(t, 1.15)
+        bezelMag = Math.sin(t * Math.PI * 0.5) * Math.pow(t, 1.12)
       }
 
-      // Subtle organic convex crown across the whole droplet
-      const dx = nx * bezelMag * 0.92 + u * 0.08
-      const dy = ny * bezelMag * 0.92 + v * 0.08
+      const dx = nx * bezelMag * 0.94 + u * 0.08
+      const dy = ny * bezelMag * 0.94 + v * 0.08
 
       const idx = (y * size + x) * 4
       data[idx] = Math.max(0, Math.min(255, Math.round(128 + dx * 122)))
@@ -136,166 +138,126 @@ export function getUntransformedViewportRect(el: HTMLElement): {
 }
 
 /**
- * Global SVG optical filters:
- * 1) #liquid-lens-classic: Convex droplet bevel refraction + subtle iOS 26 RGB chromatic dispersion
- * 2) #liquid-lens-prism: Vivid 3-channel RGB prism chromatic dispersion along curved glass edges
+ * Global SVG optical filters dynamically controlled by user sliders:
+ * 1) #liquid-lens-pure: Zero-chromatic-aberration convex lens bevel refraction (fast single pass)
+ * 2) #liquid-lens-rgb: Continuous 3-channel RGB chromatic dispersion controlled by dispersionStrength (0-100%)
  */
-export const LiquidGlassFilterDefs: React.FC<{ refractionStrength: number }> = React.memo(
-  ({ refractionStrength }) => {
-    const lensMapUrl = useMemo(() => getConvexLensMapUrl(), [])
-    const s = Math.max(0, Math.min(34, refractionStrength))
-    const rClassic = +(s * 1.16).toFixed(2)
-    const gClassic = +s.toFixed(2)
-    const bClassic = +(s * 0.84).toFixed(2)
+export const LiquidGlassFilterDefs: React.FC<{
+  refractionStrength: number
+  dispersionStrength: number
+}> = React.memo(({ refractionStrength, dispersionStrength }) => {
+  const lensMapUrl = useMemo(() => getConvexLensMapUrl(), [])
+  const s = Math.max(0, Math.min(38, refractionStrength))
+  const dispRatio = Math.max(0, Math.min(100, dispersionStrength)) / 100
+  const spread = s * 0.5 * dispRatio
 
-    const rPrism = +(s * 1.46).toFixed(2)
-    const gPrism = +(s * 1.04).toFixed(2)
-    const bPrism = +(s * 0.62).toFixed(2)
+  const rScale = +(s + spread).toFixed(2)
+  const gScale = +s.toFixed(2)
+  const bScale = +Math.max(0, s - spread).toFixed(2)
 
-    return (
-      <svg
-        aria-hidden="true"
-        style={{ position: 'fixed', width: 0, height: 0, pointerEvents: 'none' }}
-      >
-        <defs>
-          {/* Phone-grade iOS 26 Convex Lens + Subtle Chromatic Dispersion */}
-          <filter
-            id="liquid-lens-classic"
+  return (
+    <svg
+      aria-hidden="true"
+      style={{ position: 'fixed', width: 0, height: 0, pointerEvents: 'none' }}
+    >
+      <defs>
+        {/* Fast single-pass convex lens refraction (used when dispersion = 0%) */}
+        <filter
+          id="liquid-lens-pure"
+          x="0%"
+          y="0%"
+          width="100%"
+          height="100%"
+          colorInterpolationFilters="sRGB"
+        >
+          <feImage
+            href={lensMapUrl}
             x="0%"
             y="0%"
             width="100%"
             height="100%"
-            colorInterpolationFilters="sRGB"
-          >
-            <feImage
-              href={lensMapUrl}
-              x="0%"
-              y="0%"
-              width="100%"
-              height="100%"
-              preserveAspectRatio="none"
-              result="lensMap"
-            />
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="lensMap"
-              scale={rClassic}
-              xChannelSelector="R"
-              yChannelSelector="G"
-              result="dispR"
-            />
-            <feColorMatrix
-              in="dispR"
-              type="matrix"
-              values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
-              result="redOnly"
-            />
+            preserveAspectRatio="none"
+            result="lensMap"
+          />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="lensMap"
+            scale={gScale}
+            xChannelSelector="R"
+            yChannelSelector="G"
+          />
+        </filter>
 
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="lensMap"
-              scale={gClassic}
-              xChannelSelector="R"
-              yChannelSelector="G"
-              result="dispG"
-            />
-            <feColorMatrix
-              in="dispG"
-              type="matrix"
-              values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
-              result="greenOnly"
-            />
-
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="lensMap"
-              scale={bClassic}
-              xChannelSelector="R"
-              yChannelSelector="G"
-              result="dispB"
-            />
-            <feColorMatrix
-              in="dispB"
-              type="matrix"
-              values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
-              result="blueOnly"
-            />
-
-            <feBlend in="redOnly" in2="greenOnly" mode="screen" result="rg" />
-            <feBlend in="rg" in2="blueOnly" mode="screen" />
-          </filter>
-
-          {/* Crystal Rainbow Prism Chromatic Dispersion */}
-          <filter
-            id="liquid-lens-prism"
+        {/* Continuous 3-Channel RGB Chromatic Dispersion Convex Lens */}
+        <filter
+          id="liquid-lens-rgb"
+          x="0%"
+          y="0%"
+          width="100%"
+          height="100%"
+          colorInterpolationFilters="sRGB"
+        >
+          <feImage
+            href={lensMapUrl}
             x="0%"
             y="0%"
             width="100%"
             height="100%"
-            colorInterpolationFilters="sRGB"
-          >
-            <feImage
-              href={lensMapUrl}
-              x="0%"
-              y="0%"
-              width="100%"
-              height="100%"
-              preserveAspectRatio="none"
-              result="lensMap"
-            />
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="lensMap"
-              scale={rPrism}
-              xChannelSelector="R"
-              yChannelSelector="G"
-              result="dispR"
-            />
-            <feColorMatrix
-              in="dispR"
-              type="matrix"
-              values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
-              result="redOnly"
-            />
+            preserveAspectRatio="none"
+            result="lensMap"
+          />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="lensMap"
+            scale={rScale}
+            xChannelSelector="R"
+            yChannelSelector="G"
+            result="dispR"
+          />
+          <feColorMatrix
+            in="dispR"
+            type="matrix"
+            values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"
+            result="redOnly"
+          />
 
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="lensMap"
-              scale={gPrism}
-              xChannelSelector="R"
-              yChannelSelector="G"
-              result="dispG"
-            />
-            <feColorMatrix
-              in="dispG"
-              type="matrix"
-              values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
-              result="greenOnly"
-            />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="lensMap"
+            scale={gScale}
+            xChannelSelector="R"
+            yChannelSelector="G"
+            result="dispG"
+          />
+          <feColorMatrix
+            in="dispG"
+            type="matrix"
+            values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0"
+            result="greenOnly"
+          />
 
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="lensMap"
-              scale={bPrism}
-              xChannelSelector="R"
-              yChannelSelector="G"
-              result="dispB"
-            />
-            <feColorMatrix
-              in="dispB"
-              type="matrix"
-              values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
-              result="blueOnly"
-            />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="lensMap"
+            scale={bScale}
+            xChannelSelector="R"
+            yChannelSelector="G"
+            result="dispB"
+          />
+          <feColorMatrix
+            in="dispB"
+            type="matrix"
+            values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"
+            result="blueOnly"
+          />
 
-            <feBlend in="redOnly" in2="greenOnly" mode="screen" result="rg" />
-            <feBlend in="rg" in2="blueOnly" mode="screen" />
-          </filter>
-        </defs>
-      </svg>
-    )
-  }
-)
+          <feBlend in="redOnly" in2="greenOnly" mode="screen" result="rg" />
+          <feBlend in="rg" in2="blueOnly" mode="screen" />
+        </filter>
+      </defs>
+    </svg>
+  )
+})
 
 function getRimClass(material: GlassMaterial, isLight: boolean): string {
   switch (material) {
@@ -321,59 +283,58 @@ function getFresnelClass(material: GlassMaterial, isLight: boolean): string {
   return isLight ? 'fresnel-rim-light' : 'fresnel-rim-dark'
 }
 
-function getTintGradient(
-  material: GlassMaterial,
-  isLight: boolean,
-  effectiveOpacity: number
-): string {
-  const a = Math.max(0.12, Math.min(0.95, effectiveOpacity))
+/**
+ * Computes direct WYSIWYG tint gradient strictly honoring the user's opacity slider (0.05..0.92).
+ */
+function getTintGradient(material: GlassMaterial, isLight: boolean, opacity: number): string {
+  const a = Math.max(0.04, Math.min(0.96, opacity))
 
   switch (material) {
     case 'ios-liquid':
       return isLight
-        ? `linear-gradient(155deg, rgba(255,255,255,${Math.min(0.68, a * 1.15)}) 0%, rgba(240,248,255,${a * 0.72}) 52%, rgba(255,255,255,${Math.min(0.62, a * 0.98)}) 100%)`
-        : `linear-gradient(155deg, rgba(255,255,255,${Math.min(0.24, a * 0.42)}) 0%, rgba(16,22,36,${Math.min(0.62, a * 1.05)}) 48%, rgba(255,255,255,${Math.min(0.16, a * 0.3)}) 100%)`
+        ? `linear-gradient(155deg, rgba(255,255,255,${Math.min(0.95, a * 1.12)}) 0%, rgba(240,248,255,${a * 0.78}) 52%, rgba(255,255,255,${Math.min(0.92, a * 0.96)}) 100%)`
+        : `linear-gradient(155deg, rgba(255,255,255,${Math.min(0.28, a * 0.45)}) 0%, rgba(16,22,36,${a}) 48%, rgba(255,255,255,${Math.min(0.2, a * 0.32)}) 100%)`
 
     case 'liquid-mercury':
       return isLight
-        ? `linear-gradient(150deg, rgba(255,255,255,${Math.min(0.84, a * 1.25)}) 0%, rgba(226,232,240,${a * 0.85}) 48%, rgba(255,255,255,${Math.min(0.78, a * 1.15)}) 100%)`
-        : `linear-gradient(150deg, rgba(241,245,249,${Math.min(0.32, a * 0.56)}) 0%, rgba(22,28,42,${Math.min(0.68, a * 1.1)}) 50%, rgba(203,213,225,${Math.min(0.24, a * 0.44)}) 100%)`
+        ? `linear-gradient(150deg, rgba(255,255,255,${Math.min(0.96, a * 1.18)}) 0%, rgba(226,232,240,${a * 0.88}) 48%, rgba(255,255,255,${Math.min(0.94, a * 1.08)}) 100%)`
+        : `linear-gradient(150deg, rgba(241,245,249,${Math.min(0.38, a * 0.62)}) 0%, rgba(22,28,42,${a}) 50%, rgba(203,213,225,${Math.min(0.28, a * 0.48)}) 100%)`
 
     case 'liquid-prism':
       return isLight
-        ? `linear-gradient(142deg, rgba(255,255,255,${Math.min(0.66, a * 1.12)}) 0%, rgba(224,242,254,${a * 0.7}) 46%, rgba(245,232,255,${a * 0.78}) 100%)`
-        : `linear-gradient(142deg, rgba(56,189,248,${Math.min(0.2, a * 0.44)}) 0%, rgba(18,20,38,${Math.min(0.58, a * 1.02)}) 50%, rgba(232,121,249,${Math.min(0.18, a * 0.4)}) 100%)`
+        ? `linear-gradient(142deg, rgba(255,255,255,${Math.min(0.94, a * 1.06)}) 0%, rgba(224,242,254,${a * 0.82}) 46%, rgba(245,232,255,${a * 0.9}) 100%)`
+        : `linear-gradient(142deg, rgba(56,189,248,${Math.min(0.26, a * 0.52)}) 0%, rgba(18,20,38,${a}) 50%, rgba(232,121,249,${Math.min(0.24, a * 0.48)}) 100%)`
 
     case 'liquid-frost':
       return isLight
-        ? `linear-gradient(160deg, rgba(255,255,255,${Math.min(0.82, a * 1.08)}) 0%, rgba(238,245,255,${Math.min(0.76, a * 0.94)}) 55%, rgba(255,255,255,${Math.min(0.8, a * 1.02)}) 100%)`
-        : `linear-gradient(160deg, rgba(36,44,64,${Math.min(0.78, a * 0.98)}) 0%, rgba(18,22,34,${Math.min(0.84, a * 1.06)}) 55%, rgba(28,36,54,${Math.min(0.76, a * 0.94)}) 100%)`
+        ? `linear-gradient(160deg, rgba(255,255,255,${Math.min(0.95, a * 1.06)}) 0%, rgba(238,245,255,${a * 0.94}) 55%, rgba(255,255,255,${Math.min(0.95, a * 1.02)}) 100%)`
+        : `linear-gradient(160deg, rgba(36,44,64,${Math.min(0.94, a * 0.98)}) 0%, rgba(18,22,34,${Math.min(0.96, a * 1.04)}) 55%, rgba(28,36,54,${a * 0.96}) 100%)`
 
     case 'crystal-clear':
       return isLight
-        ? `linear-gradient(150deg, rgba(255,255,255,${a * 0.85}) 0%, rgba(240,249,255,${a * 0.52}) 50%, rgba(255,255,255,${a * 0.74}) 100%)`
-        : `linear-gradient(150deg, rgba(255,255,255,${a * 0.24}) 0%, rgba(15,23,42,${a * 0.8}) 55%, rgba(255,255,255,${a * 0.16}) 100%)`
+        ? `linear-gradient(150deg, rgba(255,255,255,${Math.min(0.92, a * 1.05)}) 0%, rgba(240,249,255,${a * 0.7}) 50%, rgba(255,255,255,${a * 0.92}) 100%)`
+        : `linear-gradient(150deg, rgba(255,255,255,${Math.min(0.26, a * 0.4)}) 0%, rgba(15,23,42,${a * 0.95}) 55%, rgba(255,255,255,${Math.min(0.2, a * 0.28)}) 100%)`
 
     case 'frosted-acrylic':
       return isLight
-        ? `linear-gradient(180deg, rgba(248,250,252,${Math.min(0.92, a * 0.96)}) 0%, rgba(235,240,248,${Math.min(0.94, a * 1.0)}) 100%)`
-        : `linear-gradient(180deg, rgba(30,33,40,${Math.min(0.92, a * 1.02)}) 0%, rgba(19,21,26,${Math.min(0.95, a * 1.08)}) 100%)`
+        ? `linear-gradient(180deg, rgba(248,250,252,${a}) 0%, rgba(235,240,248,${Math.min(0.96, a * 1.04)}) 100%)`
+        : `linear-gradient(180deg, rgba(30,33,40,${a}) 0%, rgba(19,21,26,${Math.min(0.96, a * 1.06)}) 100%)`
 
     case 'mica-silk':
       return isLight
-        ? `linear-gradient(165deg, rgba(246,249,255,${Math.min(0.92, a * 0.98)}) 0%, rgba(236,241,252,${Math.min(0.9, a * 0.92)}) 100%)`
-        : `linear-gradient(165deg, rgba(28,33,46,${Math.min(0.92, a * 0.98)}) 0%, rgba(20,23,33,${Math.min(0.94, a * 1.04)}) 100%)`
+        ? `linear-gradient(165deg, rgba(246,249,255,${a}) 0%, rgba(236,241,252,${a * 0.95}) 100%)`
+        : `linear-gradient(165deg, rgba(28,33,46,${a}) 0%, rgba(20,23,33,${Math.min(0.96, a * 1.04)}) 100%)`
 
     case 'aurora-prism':
       return isLight
-        ? `linear-gradient(140deg, rgba(255,255,255,${Math.min(0.82, a * 1.02)}) 0%, rgba(224,242,254,${a * 0.8}) 48%, rgba(243,232,255,${a * 0.86}) 100%)`
-        : `linear-gradient(140deg, rgba(26,34,58,${Math.min(0.84, a * 0.96)}) 0%, rgba(24,18,46,${Math.min(0.86, a * 1.02)}) 52%, rgba(36,20,44,${Math.min(0.82, a * 0.94)}) 100%)`
+        ? `linear-gradient(140deg, rgba(255,255,255,${Math.min(0.95, a * 1.02)}) 0%, rgba(224,242,254,${a * 0.85}) 48%, rgba(243,232,255,${a * 0.9}) 100%)`
+        : `linear-gradient(140deg, rgba(26,34,58,${a}) 0%, rgba(24,18,46,${Math.min(0.95, a * 1.04)}) 52%, rgba(36,20,44,${a * 0.96}) 100%)`
 
     case 'obsidian-ceramic':
     default:
       return isLight
-        ? `linear-gradient(170deg, rgba(255,255,255,${Math.min(0.97, a + 0.16)}) 0%, rgba(241,245,249,${Math.min(0.96, a + 0.12)}) 100%)`
-        : `linear-gradient(170deg, rgba(28,30,36,${Math.min(0.96, a + 0.16)}) 0%, rgba(12,13,17,${Math.min(0.98, a + 0.2)}) 100%)`
+        ? `linear-gradient(170deg, rgba(255,255,255,${Math.min(0.98, a + 0.06)}) 0%, rgba(241,245,249,${Math.min(0.97, a + 0.04)}) 100%)`
+        : `linear-gradient(170deg, rgba(28,30,36,${Math.min(0.97, a + 0.05)}) 0%, rgba(12,13,17,${Math.min(0.98, a + 0.08)}) 100%)`
   }
 }
 
@@ -384,9 +345,12 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     backdropUrl,
     backdropMode,
     viewport,
-    opacity = 0.42,
-    blurStrength = 14,
-    refractionStrength = 20,
+    opacity = 0.28,
+    blurStrength = 6,
+    refractionStrength = 24,
+    dispersionStrength = 26,
+    specularIntensity = 115,
+    saturationBoost,
     className = '',
     contentClassName = '',
     roundedClass = 'rounded-[24px]',
@@ -461,12 +425,14 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     const isLight = resolvedMode === 'light'
     const meta = getMaterialMeta(material)
     const isPhoneLiquid = meta.category === 'liquid'
-    const effectiveBlur = Math.min(42, Math.max(2, Math.round(blurStrength * meta.blurMultiplier)))
-    const effectiveOpacity = Math.max(0.14, Math.min(0.95, opacity * meta.tintScale))
-    const useRefract = meta.refractKind !== 'none' && refractionStrength > 0
-    const refractFilterId =
-      meta.refractKind === 'prism' ? 'liquid-lens-prism' : 'liquid-lens-classic'
-    const bleedPx = Math.max(24, effectiveBlur + 10)
+
+    // 1:1 WYSIWYG optical controls — supports 0px crystal-clear glass up to 40px velvet frost!
+    const effectiveBlur = Math.min(42, Math.max(0, Math.round(blurStrength)))
+    const effectiveSat = Math.max(80, Math.min(280, Math.round(saturationBoost ?? meta.saturatePercent)))
+    const specFactor = Math.max(0, Math.min(1.5, specularIntensity / 100))
+    const useRefract = refractionStrength > 0
+    const refractFilterId = dispersionStrength > 0 ? 'liquid-lens-rgb' : 'liquid-lens-pure'
+    const bleedPx = Math.max(22, effectiveBlur + 10)
 
     let bgStyle: React.CSSProperties | undefined
     if (backdropUrl && viewport && rect) {
@@ -489,10 +455,14 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
       }
     }
 
-    const filterChain = `${useRefract ? `url(#${refractFilterId}) ` : ''}blur(${effectiveBlur}px) saturate(${meta.saturatePercent}%) brightness(${
-      isLight ? 1.08 : isPhoneLiquid ? 0.98 : 0.92
-    })`
-    const tintBackground = getTintGradient(material, isLight, effectiveOpacity)
+    const filterParts: string[] = []
+    if (useRefract) filterParts.push(`url(#${refractFilterId})`)
+    if (effectiveBlur > 0) filterParts.push(`blur(${effectiveBlur}px)`)
+    filterParts.push(`saturate(${effectiveSat}%)`)
+    filterParts.push(`brightness(${isLight ? 1.07 : isPhoneLiquid ? 0.99 : 0.94})`)
+    const filterChain = filterParts.join(' ')
+
+    const tintBackground = getTintGradient(material, isLight, opacity)
     const rimClass = getRimClass(material, isLight)
     const fresnelClass = getFresnelClass(material, isLight)
 
@@ -502,7 +472,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
       if (el) {
         glowBoxRef.current = getUntransformedViewportRect(el)
       }
-      if (glowRef.current) glowRef.current.style.opacity = '1'
+      if (glowRef.current) glowRef.current.style.opacity = String(Math.min(1, specFactor))
     }
 
     const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -518,11 +488,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
       if (glowRef.current) glowRef.current.style.opacity = '0'
     }
 
-    const needsTextLegibilityShadow =
-      material === 'ios-liquid' ||
-      material === 'liquid-prism' ||
-      material === 'liquid-mercury' ||
-      material === 'crystal-clear'
+    const needsTextLegibilityShadow = opacity < 0.52 || effectiveBlur < 10
 
     return (
       <div
@@ -563,8 +529,8 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
                 ? { background: tintBackground }
                 : {
                     background: tintBackground,
-                    backdropFilter: `blur(${Math.max(8, effectiveBlur)}px) saturate(${meta.saturatePercent}%)`,
-                    WebkitBackdropFilter: `blur(${Math.max(8, effectiveBlur)}px) saturate(${meta.saturatePercent}%)`,
+                    backdropFilter: `blur(${effectiveBlur}px) saturate(${effectiveSat}%)`,
+                    WebkitBackdropFilter: `blur(${effectiveBlur}px) saturate(${effectiveSat}%)`,
                   }
             }
           />
@@ -574,7 +540,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
             <div
               className="aurora-drift absolute -inset-8"
               style={{
-                opacity: isLight ? 0.44 : 0.34,
+                opacity: (isLight ? 0.44 : 0.34) * Math.max(0.35, Math.min(1.2, specFactor)),
                 animationPlayState: paused ? 'paused' : 'running',
                 background: isLight
                   ? 'radial-gradient(60% 70% at 18% 20%, rgba(56,189,248,0.45), transparent 60%), radial-gradient(55% 75% at 82% 80%, rgba(192,132,252,0.42), transparent 60%), radial-gradient(50% 60% at 52% 10%, rgba(244,114,182,0.34), transparent 58%)'
@@ -591,11 +557,12 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
             />
           )}
 
-          {/* Layer 5: Phone-grade curved top specular dome reflection */}
-          {(isPhoneLiquid || material === 'crystal-clear' || material === 'aurora-prism') && (
+          {/* Layer 5: Curved top specular dome reflection (scaled by specularIntensity slider) */}
+          {specFactor > 0.02 && (
             <div
               className="absolute inset-x-0 top-0 h-[48%]"
               style={{
+                opacity: Math.min(1, specFactor * (isPhoneLiquid || material === 'crystal-clear' ? 1 : 0.65)),
                 background:
                   material === 'liquid-mercury'
                     ? isLight
@@ -608,13 +575,14 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
             />
           )}
 
-          {/* Layer 6: Inner bottom caustic light concentration (signature phone Liquid Glass depth!) */}
-          {meta.usesCaustic && (
+          {/* Layer 6: Inner bottom caustic light concentration (scaled by specularIntensity) */}
+          {(meta.usesCaustic || specFactor > 0.85) && specFactor > 0.05 && (
             <div
               className="absolute inset-x-0 bottom-0 h-[38%]"
               style={{
+                opacity: Math.min(1, specFactor),
                 background:
-                  material === 'liquid-prism'
+                  material === 'liquid-prism' || dispersionStrength >= 50
                     ? isLight
                       ? 'radial-gradient(85% 90% at 24% 100%, rgba(56,189,248,0.28), transparent 65%), radial-gradient(85% 90% at 76% 100%, rgba(244,114,182,0.26), transparent 65%)'
                       : 'radial-gradient(85% 90% at 24% 100%, rgba(56,189,248,0.26), transparent 65%), radial-gradient(85% 90% at 76% 100%, rgba(232,121,249,0.24), transparent 65%)'
@@ -629,12 +597,15 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
             />
           )}
 
-          {/* Layer 7: 45-deg masked Fresnel double specular rim */}
-          {meta.usesFresnelRim && (
-            <div className={`pointer-events-none absolute inset-0 ${roundedClass} ${fresnelClass}`} />
+          {/* Layer 7: 45-deg masked Fresnel double specular rim (scaled by specularIntensity) */}
+          {(meta.usesFresnelRim || specFactor >= 0.7) && specFactor > 0.04 && (
+            <div
+              className={`pointer-events-none absolute inset-0 ${roundedClass} ${fresnelClass}`}
+              style={{ opacity: Math.min(1, specFactor) }}
+            />
           )}
 
-          {/* Layer 8: Pure-GPU compositor cursor sheen (fixed 520x520 moved via translate3d -> 0 Paint!) */}
+          {/* Layer 8: Pure-GPU compositor cursor sheen */}
           <div
             ref={glowRef}
             className="pointer-events-none absolute top-0 left-0 w-[520px] h-[520px] transition-opacity duration-200"
@@ -655,8 +626,8 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
             needsTextLegibilityShadow
               ? {
                   textShadow: isLight
-                    ? '0 1px 2px rgba(255,255,255,0.72)'
-                    : '0 1px 3px rgba(0,0,0,0.62)',
+                    ? '0 1px 2px rgba(255,255,255,0.78)'
+                    : '0 1px 3px rgba(0,0,0,0.68)',
                 }
               : undefined
           }

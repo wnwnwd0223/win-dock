@@ -94,6 +94,25 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
   const feel = getMotionFeel(settings.motionFeel)
   const roundedClass = getCornerRadiusClass(settings.cornerStyle, 'panel')
   const currentMaterialMeta = getMaterialMeta(settings.material)
+  const applyMaterialPreset = (matId: typeof settings.material) => {
+    const meta = getMaterialMeta(matId)
+    onUpdateSettings({
+      material: matId,
+      ...meta.preset,
+    })
+  }
+  const applyShelfMaterialPreset = (matId: typeof settings.shelfMaterial) => {
+    const meta = getMaterialMeta(matId)
+    onUpdateSettings({
+      shelfMaterial: matId,
+      shelfOpacity: meta.preset.glassOpacity,
+      shelfBlur: meta.preset.blurStrength,
+      shelfSpecular: meta.preset.specularIntensity,
+    })
+  }
+  const glassTransparencyPct = Math.round((1 - settings.glassOpacity) * 100)
+  const shelfTransparencyPct = Math.round((1 - settings.shelfOpacity) * 100)
+  const waveScaleLabel = (1 + 0.62 * (settings.waveIntensity / 100)).toFixed(2)
 
   const tabOrder: SettingsTab[] = ['appearance', 'motion', 'system']
   const switchTab = (next: SettingsTab) => {
@@ -158,6 +177,9 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         opacity={settings.glassOpacity}
         blurStrength={settings.blurStrength}
         refractionStrength={settings.refractionStrength}
+        dispersionStrength={settings.dispersionStrength}
+        specularIntensity={settings.specularIntensity}
+        saturationBoost={settings.saturationBoost}
         roundedClass={roundedClass}
         layoutKey={layoutKey}
         onBoundsChange={onBoundsChange}
@@ -224,7 +246,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         </div>
 
         {/* Tab Body — custom(tabDir) variants guarantee true forward/backward exit direction + zero horizontal scrollbar flash */}
-        <div className="min-h-[304px] max-h-[344px] overflow-y-auto overflow-x-hidden glass-scroll pr-0.5 text-[12px]">
+        <div className="min-h-[320px] max-h-[410px] overflow-y-auto overflow-x-hidden glass-scroll pr-0.5 text-[12px]">
           <AnimatePresence mode="wait" initial={false} custom={tabDir}>
             {tab === 'appearance' && (
               <motion.div
@@ -360,10 +382,232 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
+                {/* 3D Glass Tabletop Size & Material Controls (shown when 3D glass-shelf is active) */}
+                {settings.dockStyle === 'glass-shelf' && (
+                  <div
+                    className={`p-3 rounded-2xl border space-y-2.5 ${
+                      isLight
+                        ? 'border-slate-900/10 bg-white/50 text-slate-800'
+                        : 'border-white/14 bg-white/6 text-white/92'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[12px]">
+                        3D 玻璃台面尺寸与材质微调
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({ shelfCustomMaterial: !settings.shelfCustomMaterial })
+                        }
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer transition-colors ${
+                          settings.shelfCustomMaterial ? activeCard : subtleCard
+                        }`}
+                      >
+                        <span>台面独立材质</span>
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            settings.shelfCustomMaterial
+                              ? 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]'
+                              : 'bg-slate-400/50'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {/* Length / Depth / Thickness / Tilt Sliders */}
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                      <div>
+                        <div className="flex justify-between mb-1 text-[11.5px]">
+                          <span className={isLight ? 'text-slate-700' : 'text-white/80'}>
+                            台面长度（左右延伸）
+                          </span>
+                          <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
+                            +{settings.shelfLength}px
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={96}
+                          step={2}
+                          value={settings.shelfLength}
+                          style={sliderTrackStyle(settings.shelfLength, 0, 96)}
+                          onChange={(e) =>
+                            onUpdateSettings({ shelfLength: parseInt(e.target.value, 10) })
+                          }
+                          className="w-full glass-slider"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between mb-1 text-[11.5px]">
+                          <span className={isLight ? 'text-slate-700' : 'text-white/80'}>
+                            台面宽度（前后纵深）
+                          </span>
+                          <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
+                            {settings.shelfDepth}px
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={32}
+                          max={92}
+                          step={2}
+                          value={settings.shelfDepth}
+                          style={sliderTrackStyle(settings.shelfDepth, 32, 92)}
+                          onChange={(e) =>
+                            onUpdateSettings({ shelfDepth: parseInt(e.target.value, 10) })
+                          }
+                          className="w-full glass-slider"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between mb-1 text-[11.5px]">
+                          <span className={isLight ? 'text-slate-700' : 'text-white/80'}>
+                            玻璃厚度（前切棱边）
+                          </span>
+                          <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
+                            {settings.shelfThickness}px
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={2}
+                          max={18}
+                          step={1}
+                          value={settings.shelfThickness}
+                          style={sliderTrackStyle(settings.shelfThickness, 2, 18)}
+                          onChange={(e) =>
+                            onUpdateSettings({ shelfThickness: parseInt(e.target.value, 10) })
+                          }
+                          className="w-full glass-slider"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between mb-1 text-[11.5px]">
+                          <span className={isLight ? 'text-slate-700' : 'text-white/80'}>
+                            桌面倾斜角度
+                          </span>
+                          <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
+                            {settings.shelfTilt}°
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={24}
+                          max={64}
+                          step={1}
+                          value={settings.shelfTilt}
+                          style={sliderTrackStyle(settings.shelfTilt, 24, 64)}
+                          onChange={(e) =>
+                            onUpdateSettings({ shelfTilt: parseInt(e.target.value, 10) })
+                          }
+                          className="w-full glass-slider"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Optional Independent Tabletop Material & Optical Sliders */}
+                    {settings.shelfCustomMaterial && (
+                      <div
+                        className={`pt-2 border-t space-y-2 ${
+                          isLight ? 'border-slate-900/10' : 'border-white/12'
+                        }`}
+                      >
+                        <div className="flex flex-wrap gap-1.5">
+                          {MATERIAL_OPTIONS.map((mat) => {
+                            const active = settings.shelfMaterial === mat.id
+                            return (
+                              <button
+                                key={mat.id}
+                                type="button"
+                                onClick={() => applyShelfMaterialPreset(mat.id)}
+                                className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-[11px] border cursor-pointer transition-colors ${
+                                  active ? activeCard : subtleCard
+                                }`}
+                              >
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-white/50 shrink-0"
+                                  style={{ background: isLight ? mat.swatchLight : mat.swatchDark }}
+                                />
+                                <span>{mat.name}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                        <div className="grid grid-cols-3 gap-2.5">
+                          <div>
+                            <div className="flex justify-between mb-1 text-[11px]">
+                              <span>台面磨砂</span>
+                              <span className="opacity-65">
+                                {settings.shelfBlur === 0 ? '极清透' : `${settings.shelfBlur}px`}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={40}
+                              step={1}
+                              value={settings.shelfBlur}
+                              style={sliderTrackStyle(settings.shelfBlur, 0, 40)}
+                              onChange={(e) =>
+                                onUpdateSettings({ shelfBlur: parseInt(e.target.value, 10) })
+                              }
+                              className="w-full glass-slider"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex justify-between mb-1 text-[11px]">
+                              <span>台面通透</span>
+                              <span className="opacity-65">{shelfTransparencyPct}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={8}
+                              max={95}
+                              step={1}
+                              value={shelfTransparencyPct}
+                              style={sliderTrackStyle(shelfTransparencyPct, 8, 95)}
+                              onChange={(e) => {
+                                const pct = parseInt(e.target.value, 10)
+                                onUpdateSettings({
+                                  shelfOpacity: +((100 - pct) / 100).toFixed(2),
+                                })
+                              }}
+                              className="w-full glass-slider"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex justify-between mb-1 text-[11px]">
+                              <span>台面高光</span>
+                              <span className="opacity-65">{settings.shelfSpecular}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={150}
+                              step={5}
+                              value={settings.shelfSpecular}
+                              style={sliderTrackStyle(settings.shelfSpecular, 0, 150)}
+                              onChange={(e) =>
+                                onUpdateSettings({ shelfSpecular: parseInt(e.target.value, 10) })
+                              }
+                              className="w-full glass-slider"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Phone-grade Liquid Glass Series (4 Variants) */}
                 <div>
                   <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                    手机级液态玻璃系列（4 款 · 凸透镜弯边 + 菲涅尔高光）
+                    手机级液态玻璃系列（4 款 · 点击即载入专属光学配方）
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     {MATERIAL_OPTIONS.filter((m) => m.category === 'liquid').map((mat) => {
@@ -372,7 +616,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                         <button
                           key={mat.id}
                           type="button"
-                          onClick={() => onUpdateSettings({ material: mat.id })}
+                          onClick={() => applyMaterialPreset(mat.id)}
                           className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
                             active ? activeCard : subtleCard
                           }`}
@@ -409,7 +653,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                         <button
                           key={mat.id}
                           type="button"
-                          onClick={() => onUpdateSettings({ material: mat.id })}
+                          onClick={() => applyMaterialPreset(mat.id)}
                           className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
                             active ? activeCard : subtleCard
                           }`}
@@ -434,79 +678,168 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* Fine-tuning optical sliders */}
-                <div className="grid grid-cols-3 gap-3 pt-0.5">
-                  <div>
-                    <div className="flex justify-between mb-1">
-                      <span className={isLight ? 'text-slate-700' : 'text-white/80'}>玻璃浓度</span>
-                      <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
-                        {Math.round(settings.glassOpacity * 100)}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.22}
-                      max={0.88}
-                      step={0.02}
-                      value={settings.glassOpacity}
-                      style={sliderTrackStyle(settings.glassOpacity, 0.22, 0.88)}
-                      onChange={(e) =>
-                        onUpdateSettings({ glassOpacity: parseFloat(e.target.value) })
-                      }
-                      className="w-full glass-slider"
-                    />
+                {/* Complete 6-Slider Liquid Glass Optical Fine-Tuning Panel */}
+                <div
+                  className={`p-3 rounded-2xl border space-y-2.5 ${
+                    isLight
+                      ? 'border-slate-900/10 bg-white/50 text-slate-800'
+                      : 'border-white/14 bg-white/6 text-white/92'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-[12px]">
+                      液态玻璃光学参数精调（{currentMaterialMeta.name}）
+                    </span>
+                    <span className={`text-[10.5px] ${isLight ? 'text-slate-500' : 'text-white/55'}`}>
+                      拖到 0px 即纯水晶通透
+                    </span>
                   </div>
 
-                  <div>
-                    <div className="flex justify-between mb-1">
-                      <span className={isLight ? 'text-slate-700' : 'text-white/80'}>模糊程度</span>
-                      <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
-                        {settings.blurStrength}px
-                      </span>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                    <div>
+                      <div className="flex justify-between mb-1 text-[11.5px]">
+                        <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
+                          磨砂度（模糊半径）
+                        </span>
+                        <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
+                          {settings.blurStrength === 0 ? '0px · 极清透' : `${settings.blurStrength}px`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={40}
+                        step={1}
+                        value={settings.blurStrength}
+                        style={sliderTrackStyle(settings.blurStrength, 0, 40)}
+                        onChange={(e) =>
+                          onUpdateSettings({ blurStrength: parseInt(e.target.value, 10) })
+                        }
+                        className="w-full glass-slider"
+                      />
                     </div>
-                    <input
-                      type="range"
-                      min={6}
-                      max={38}
-                      step={2}
-                      value={settings.blurStrength}
-                      style={sliderTrackStyle(settings.blurStrength, 6, 38)}
-                      onChange={(e) =>
-                        onUpdateSettings({ blurStrength: parseInt(e.target.value, 10) })
-                      }
-                      className="w-full glass-slider"
-                    />
-                  </div>
 
-                  <div className={currentMaterialMeta.refractKind !== 'none' ? '' : 'opacity-45'}>
-                    <div className="flex justify-between mb-1">
-                      <span className={isLight ? 'text-slate-700' : 'text-white/80'}>
-                        {currentMaterialMeta.refractKind === 'prism' ? '棱镜色散' : '凸镜折射'}
-                      </span>
-                      <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
-                        {currentMaterialMeta.refractKind !== 'none'
-                          ? `${settings.refractionStrength}`
-                          : '非折射'}
-                      </span>
+                    <div>
+                      <div className="flex justify-between mb-1 text-[11.5px]">
+                        <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
+                          通透度（玻璃透亮）
+                        </span>
+                        <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
+                          {glassTransparencyPct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={8}
+                        max={95}
+                        step={1}
+                        value={glassTransparencyPct}
+                        style={sliderTrackStyle(glassTransparencyPct, 8, 95)}
+                        onChange={(e) => {
+                          const pct = parseInt(e.target.value, 10)
+                          onUpdateSettings({ glassOpacity: +((100 - pct) / 100).toFixed(2) })
+                        }}
+                        className="w-full glass-slider"
+                      />
                     </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={32}
-                      step={2}
-                      disabled={currentMaterialMeta.refractKind === 'none'}
-                      value={settings.refractionStrength}
-                      style={sliderTrackStyle(
-                        settings.refractionStrength,
-                        0,
-                        32,
-                        currentMaterialMeta.refractKind === 'none'
-                      )}
-                      onChange={(e) =>
-                        onUpdateSettings({ refractionStrength: parseInt(e.target.value, 10) })
-                      }
-                      className="w-full glass-slider"
-                    />
+
+                    <div>
+                      <div className="flex justify-between mb-1 text-[11.5px]">
+                        <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
+                          凸镜折射（弯边弧度）
+                        </span>
+                        <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
+                          {settings.refractionStrength === 0 ? '关闭' : `${settings.refractionStrength}`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={36}
+                        step={1}
+                        value={settings.refractionStrength}
+                        style={sliderTrackStyle(settings.refractionStrength, 0, 36)}
+                        onChange={(e) =>
+                          onUpdateSettings({ refractionStrength: parseInt(e.target.value, 10) })
+                        }
+                        className="w-full glass-slider"
+                      />
+                    </div>
+
+                    <div className={settings.refractionStrength > 0 ? '' : 'opacity-45'}>
+                      <div className="flex justify-between mb-1 text-[11.5px]">
+                        <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
+                          RGB 棱镜色散
+                        </span>
+                        <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
+                          {settings.refractionStrength > 0 ? `${settings.dispersionStrength}%` : '需开折射'}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={2}
+                        disabled={settings.refractionStrength === 0}
+                        value={settings.dispersionStrength}
+                        style={sliderTrackStyle(
+                          settings.dispersionStrength,
+                          0,
+                          100,
+                          settings.refractionStrength === 0
+                        )}
+                        onChange={(e) =>
+                          onUpdateSettings({ dispersionStrength: parseInt(e.target.value, 10) })
+                        }
+                        className="w-full glass-slider"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between mb-1 text-[11.5px]">
+                        <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
+                          高光亮边（菲涅尔）
+                        </span>
+                        <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
+                          {settings.specularIntensity}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={150}
+                        step={5}
+                        value={settings.specularIntensity}
+                        style={sliderTrackStyle(settings.specularIntensity, 0, 150)}
+                        onChange={(e) =>
+                          onUpdateSettings({ specularIntensity: parseInt(e.target.value, 10) })
+                        }
+                        className="w-full glass-slider"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between mb-1 text-[11.5px]">
+                        <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
+                          色彩鲜活（透彩增艳）
+                        </span>
+                        <span className={isLight ? 'text-slate-500' : 'text-white/60'}>
+                          {settings.saturationBoost}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={80}
+                        max={280}
+                        step={5}
+                        value={settings.saturationBoost}
+                        style={sliderTrackStyle(settings.saturationBoost, 80, 280)}
+                        onChange={(e) =>
+                          onUpdateSettings({ saturationBoost: parseInt(e.target.value, 10) })
+                        }
+                        className="w-full glass-slider"
+                      />
+                    </div>
                   </div>
                 </div>
               </motion.div>
@@ -551,16 +884,38 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       )
                     })}
                     <div
-                      className={`p-2 rounded-2xl border border-dashed flex flex-col justify-center ${
-                        isLight
-                          ? 'border-slate-900/15 bg-slate-900/4 text-slate-600'
-                          : 'border-white/15 bg-white/4 text-white/60'
+                      className={`p-2 rounded-2xl border flex flex-col justify-center ${
+                        settings.hoverEffect === 'macos-wave'
+                          ? isLight
+                            ? 'border-sky-500/40 bg-sky-500/10 text-slate-800'
+                            : 'border-sky-400/40 bg-sky-500/12 text-white/90'
+                          : isLight
+                            ? 'border-slate-900/12 bg-slate-900/4 text-slate-500 opacity-60'
+                            : 'border-white/12 bg-white/4 text-white/55 opacity-60'
                       }`}
                     >
-                      <div className="text-[11px] font-medium">实时试手感</div>
-                      <div className="text-[10px] mt-0.5 leading-snug">
-                        选完直接把鼠标滑过下方 Dock 图标即可体验
+                      <div className="flex items-center justify-between text-[11px] font-medium mb-1">
+                        <span>波浪拱起幅度</span>
+                        <span>{waveScaleLabel}×</span>
                       </div>
+                      <input
+                        type="range"
+                        min={40}
+                        max={160}
+                        step={5}
+                        disabled={settings.hoverEffect !== 'macos-wave'}
+                        value={settings.waveIntensity}
+                        style={sliderTrackStyle(
+                          settings.waveIntensity,
+                          40,
+                          160,
+                          settings.hoverEffect !== 'macos-wave'
+                        )}
+                        onChange={(e) =>
+                          onUpdateSettings({ waveIntensity: parseInt(e.target.value, 10) })
+                        }
+                        className="w-full glass-slider"
+                      />
                     </div>
                   </div>
                 </div>

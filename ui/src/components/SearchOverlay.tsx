@@ -29,6 +29,9 @@ interface SearchOverlayProps {
   glassOpacity: number
   blurStrength: number
   refractionStrength: number
+  dispersionStrength: number
+  specularIntensity: number
+  saturationBoost: number
   cornerStyle: CornerStyle
   motionFeel: MotionFeel
   layoutKey?: string | number
@@ -48,6 +51,9 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
   glassOpacity,
   blurStrength,
   refractionStrength,
+  dispersionStrength,
+  specularIntensity,
+  saturationBoost,
   cornerStyle,
   motionFeel,
   layoutKey,
@@ -138,6 +144,9 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
         opacity={glassOpacity}
         blurStrength={blurStrength}
         refractionStrength={refractionStrength}
+        dispersionStrength={dispersionStrength}
+        specularIntensity={specularIntensity}
+        saturationBoost={saturationBoost}
         roundedClass={roundedClass}
         layoutKey={layoutKey}
         onBoundsChange={onBoundsChange}

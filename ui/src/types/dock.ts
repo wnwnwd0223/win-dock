@@ -68,6 +68,19 @@ export interface DockSettings {
   glassOpacity: number
   blurStrength: number
   refractionStrength: number
+  dispersionStrength: number
+  specularIntensity: number
+  saturationBoost: number
+  shelfLength: number
+  shelfDepth: number
+  shelfThickness: number
+  shelfTilt: number
+  shelfCustomMaterial: boolean
+  shelfMaterial: GlassMaterial
+  shelfOpacity: number
+  shelfBlur: number
+  shelfSpecular: number
+  waveIntensity: number
 }
 
 export interface DockConfig {

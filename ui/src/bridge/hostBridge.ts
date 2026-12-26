@@ -41,9 +41,22 @@ export const DEFAULT_SETTINGS: DockSettings = {
   globalHotkeyEnabled: true,
   iconSize: 48,
   bottomMargin: 12,
-  glassOpacity: 0.42,
-  blurStrength: 14,
-  refractionStrength: 20,
+  glassOpacity: 0.28,
+  blurStrength: 6,
+  refractionStrength: 24,
+  dispersionStrength: 26,
+  specularIntensity: 115,
+  saturationBoost: 220,
+  shelfLength: 32,
+  shelfDepth: 54,
+  shelfThickness: 7,
+  shelfTilt: 48,
+  shelfCustomMaterial: false,
+  shelfMaterial: 'ios-liquid',
+  shelfOpacity: 0.28,
+  shelfBlur: 6,
+  shelfSpecular: 115,
+  waveIntensity: 100,
 }
 
 const MOCK_DEFAULT_CONFIG: DockConfig = {
@@ -74,6 +87,9 @@ function normalizeConfig(raw: Partial<DockConfig> | undefined): DockConfig {
   const mergedSettings = { ...DEFAULT_SETTINGS, ...(base.settings ?? {}) }
   if ((mergedSettings.material as string) === 'liquid-glass') {
     mergedSettings.material = 'ios-liquid'
+  }
+  if ((mergedSettings.shelfMaterial as string) === 'liquid-glass' || !mergedSettings.shelfMaterial) {
+    mergedSettings.shelfMaterial = 'ios-liquid'
   }
   return {
     version: base.version ?? 2,
