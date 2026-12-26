@@ -12,7 +12,20 @@ namespace GlassDock.Native;
 
 public sealed record RunningWindowSnapshot(
     Dictionary<string, int> CountsByExe,
-    Dictionary<string, List<IntPtr>> HandlesByExe);
+    Dictionary<string, List<IntPtr>> HandlesByExe,
+    Dictionary<string, string> ExePathsByKey,
+    IntPtr ForegroundHwnd);
+
+public sealed class RunningAppSummary
+{
+    public string AppKey { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string ExePath { get; set; } = "";
+    public string IconUrl { get; set; } = "";
+    public int WindowCount { get; set; }
+    public bool HasForeground { get; set; }
+    public long PrimaryHwnd { get; set; }
+}
 
 public sealed class AppWindowInfo
 {
@@ -38,8 +51,50 @@ public static class SystemDesktopHelper
     private const int DwmwaCloaked = 14;
     private const uint MonitorDefaultToNearest = 2;
     private const uint ProcessQueryLimitedInfo = 0x1000;
+    private const uint GwOwner = 4;
+    private const int WsExAppWindow = 0x00040000;
+    private const int WsExNoActivate = 0x08000000;
 
     private static readonly ConcurrentDictionary<string, string> ShortcutExeCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, string> FriendlyNameCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<long, (string DataUrl, long TickMs)> LastThumbnailCache = new();
+
+    private static readonly HashSet<string> ShellIgnoreExes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "textinputhost.exe",
+        "searchhost.exe",
+        "searchapp.exe",
+        "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe",
+        "lockapp.exe",
+        "systemsettingsbroker.exe",
+        "applicationframehost.exe",
+        "nvidia overlay.exe",
+        "gamebar.exe",
+        "widgets.exe",
+        "widgetservice.exe",
+        "crossdeviceresume.exe"
+    };
+
+    private static readonly Dictionary<string, string> KnownAppFriendlyNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["explorer.exe"] = "文件资源管理器",
+        ["notepad.exe"] = "记事本",
+        ["mspaint.exe"] = "画图",
+        ["calc.exe"] = "计算器",
+        ["calculatorapp.exe"] = "计算器",
+        ["systemsettings.exe"] = "设置",
+        ["windowsterminal.exe"] = "终端",
+        ["cmd.exe"] = "命令提示符",
+        ["powershell.exe"] = "PowerShell",
+        ["pwsh.exe"] = "PowerShell",
+        ["taskmgr.exe"] = "任务管理器",
+        ["snippingtool.exe"] = "截图工具",
+        ["screenclippinghost.exe"] = "截图工具",
+        ["photos.exe"] = "照片",
+        ["microsoft.photos.exe"] = "照片",
+        ["winstore.app.exe"] = "Microsoft Store"
+    };
 
     private static readonly HashSet<string> ShellIgnoreClasses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -93,6 +148,13 @@ public static class SystemDesktopHelper
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -222,7 +284,9 @@ public static class SystemDesktopHelper
     {
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var handles = new Dictionary<string, List<IntPtr>>(StringComparer.OrdinalIgnoreCase);
-        var pidExeCache = new Dictionary<uint, string?>();
+        var exePaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var pidInfoCache = new Dictionary<uint, (string? ExeName, string? FullPath)>();
+        IntPtr fgHwnd = GetForegroundWindow();
 
         EnumWindows((hWnd, _) =>
         {
@@ -231,6 +295,10 @@ public static class SystemDesktopHelper
 
             int exStyle = Win32Interop.GetWindowLong(hWnd, Win32Interop.GWL_EXSTYLE);
             if ((exStyle & Win32Interop.WS_EX_TOOLWINDOW) != 0) return true;
+
+            bool isAppWindow = (exStyle & WsExAppWindow) != 0;
+            if (!isAppWindow && (exStyle & WsExNoActivate) != 0) return true;
+            if (!isAppWindow && GetWindow(hWnd, GwOwner) != IntPtr.Zero) return true;
 
             if (DwmGetWindowAttribute(hWnd, DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
                 return true;
@@ -243,12 +311,31 @@ public static class SystemDesktopHelper
             if (!string.IsNullOrEmpty(className) && ShellIgnoreClasses.Contains(className))
                 return true;
 
-            if (!pidExeCache.TryGetValue(pid, out var exeName))
+            if (!pidInfoCache.TryGetValue(pid, out var procInfo))
             {
-                exeName = TryGetProcessExeName(pid);
-                pidExeCache[pid] = exeName;
+                procInfo = TryGetProcessInfo(pid);
+                pidInfoCache[pid] = procInfo;
             }
+            string? exeName = procInfo.ExeName;
+            string? fullPath = procInfo.FullPath;
             if (string.IsNullOrEmpty(exeName)) return true;
+
+            // Unwrap UWP/WinUI apps hosted inside ApplicationFrameHost.exe via their real CoreWindow child PID
+            if (exeName.Equals("applicationframehost.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                uint realPid = TryResolveUwpRealProcessId(hWnd, pid);
+                if (realPid == 0) return true;
+                if (!pidInfoCache.TryGetValue(realPid, out var realInfo))
+                {
+                    realInfo = TryGetProcessInfo(realPid);
+                    pidInfoCache[realPid] = realInfo;
+                }
+                if (string.IsNullOrEmpty(realInfo.ExeName)) return true;
+                exeName = realInfo.ExeName;
+                fullPath = realInfo.FullPath;
+            }
+
+            if (ShellIgnoreExes.Contains(exeName)) return true;
 
             // For explorer.exe, ONLY count genuine File Explorer windows (ignore Desktop Progman, shell hosts, etc.)
             if (exeName.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) &&
@@ -265,10 +352,83 @@ public static class SystemDesktopHelper
                 handles[exeName] = list;
             }
             list.Add(hWnd);
+
+            if (!string.IsNullOrEmpty(fullPath) && !exePaths.ContainsKey(exeName))
+            {
+                exePaths[exeName] = fullPath;
+            }
             return true;
         }, IntPtr.Zero);
 
-        return new RunningWindowSnapshot(counts, handles);
+        return new RunningWindowSnapshot(counts, handles, exePaths, fgHwnd);
+    }
+
+    private static uint TryResolveUwpRealProcessId(IntPtr frameHwnd, uint hostPid)
+    {
+        uint foundPid = 0;
+        EnumChildWindows(frameHwnd, (child, _) =>
+        {
+            Win32Interop.GetWindowThreadProcessId(child, out uint cpid);
+            if (cpid != 0 && cpid != hostPid)
+            {
+                foundPid = cpid;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return foundPid;
+    }
+
+    public static string ResolveFriendlyAppName(string appKey, string? exeFullPath, IntPtr primaryHwnd)
+    {
+        if (string.IsNullOrWhiteSpace(appKey)) return "应用程序";
+        if (KnownAppFriendlyNames.TryGetValue(appKey, out var known)) return known;
+
+        string cacheKey = !string.IsNullOrWhiteSpace(exeFullPath) ? exeFullPath : appKey;
+        if (FriendlyNameCache.TryGetValue(cacheKey, out var cached) && !string.IsNullOrWhiteSpace(cached))
+            return cached;
+
+        string? resolved = null;
+        if (!string.IsNullOrWhiteSpace(exeFullPath) && File.Exists(exeFullPath))
+        {
+            try
+            {
+                var vi = FileVersionInfo.GetVersionInfo(exeFullPath);
+                string? desc = vi.FileDescription?.Trim();
+                string? prod = vi.ProductName?.Trim();
+                if (!string.IsNullOrWhiteSpace(desc) && desc.Length <= 40)
+                    resolved = desc;
+                else if (!string.IsNullOrWhiteSpace(prod) && prod.Length <= 40)
+                    resolved = prod;
+            }
+            catch { }
+        }
+
+        if (string.IsNullOrWhiteSpace(resolved) && primaryHwnd != IntPtr.Zero && IsWindow(primaryHwnd))
+        {
+            var sb = new StringBuilder(256);
+            if (GetWindowText(primaryHwnd, sb, sb.Capacity) > 0)
+            {
+                string title = sb.ToString().Trim();
+                if (!string.IsNullOrWhiteSpace(title))
+                {
+                    int sep = title.LastIndexOf(" - ", StringComparison.Ordinal);
+                    resolved = sep > 0 && sep + 3 < title.Length ? title[(sep + 3)..].Trim() : title;
+                    if (resolved.Length > 36) resolved = resolved[..36];
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(resolved))
+        {
+            resolved = Path.GetFileNameWithoutExtension(appKey);
+        }
+
+        if (!string.IsNullOrWhiteSpace(resolved))
+        {
+            FriendlyNameCache[cacheKey] = resolved;
+        }
+        return resolved;
     }
 
     /// <summary>
@@ -324,6 +484,15 @@ public static class SystemDesktopHelper
     {
         string? exeKey = ResolveExecutableKey(itemPath);
         if (string.IsNullOrEmpty(exeKey)) return (false, "none");
+        return TryActivateOrToggleAppByKey(exeKey, snapshot, lastExternalFg);
+    }
+
+    public static (bool Handled, string Action) TryActivateOrToggleAppByKey(
+        string exeKey,
+        RunningWindowSnapshot snapshot,
+        IntPtr lastExternalFg)
+    {
+        if (string.IsNullOrEmpty(exeKey)) return (false, "none");
         if (!snapshot.HandlesByExe.TryGetValue(exeKey, out var list) || list.Count == 0)
             return (false, "none");
 
@@ -340,6 +509,7 @@ public static class SystemDesktopHelper
             IntPtr only = list[0];
             if (only == effectiveFg && !IsIconic(only))
             {
+                CacheThumbnailBeforeMinimize(only);
                 ShowWindow(only, SwMinimize);
                 return (true, "minimized");
             }
@@ -378,15 +548,26 @@ public static class SystemDesktopHelper
         RunningWindowSnapshot snapshot,
         IntPtr lastExternalFg)
     {
-        var result = new List<AppWindowInfo>();
         string? exeKey = ResolveExecutableKey(itemPath);
+        if (string.IsNullOrEmpty(exeKey)) return new List<AppWindowInfo>();
+        return ListAppWindowsByKey(exeKey, snapshot, lastExternalFg);
+    }
+
+    public static List<AppWindowInfo> ListAppWindowsByKey(
+        string exeKey,
+        RunningWindowSnapshot snapshot,
+        IntPtr lastExternalFg)
+    {
+        var result = new List<AppWindowInfo>();
         if (string.IsNullOrEmpty(exeKey)) return result;
         if (!snapshot.HandlesByExe.TryGetValue(exeKey, out var list) || list.Count == 0)
             return result;
 
         IntPtr currentFg = GetForegroundWindow();
         IntPtr effectiveFg = list.Contains(currentFg) ? currentFg : lastExternalFg;
+        long nowTick = Environment.TickCount64;
 
+        var candidates = new List<(IntPtr Hwnd, long Key, string Title, bool Minimized, bool Foreground)>();
         foreach (IntPtr hWnd in list.Take(10))
         {
             if (!IsWindow(hWnd)) continue;
@@ -394,20 +575,107 @@ public static class SystemDesktopHelper
             GetWindowText(hWnd, sb, sb.Capacity);
             string title = sb.ToString().Trim();
             if (string.IsNullOrEmpty(title)) continue;
-
             bool minimized = IsIconic(hWnd);
-            string thumb = minimized ? "" : CaptureWindowThumbnailDataUrl(hWnd, 260, 156);
+            candidates.Add((hWnd, hWnd.ToInt64(), title, minimized, hWnd == effectiveFg && !minimized));
+        }
 
+        var thumbs = new string[candidates.Count];
+        var needCaptureIndices = new List<int>();
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var c = candidates[i];
+            if (c.Minimized)
+            {
+                thumbs[i] = LastThumbnailCache.TryGetValue(c.Key, out var cached) ? cached.DataUrl : "";
+            }
+            else if (LastThumbnailCache.TryGetValue(c.Key, out var cached) &&
+                     !string.IsNullOrEmpty(cached.DataUrl) &&
+                     nowTick - cached.TickMs < 1500)
+            {
+                thumbs[i] = cached.DataUrl;
+            }
+            else
+            {
+                needCaptureIndices.Add(i);
+            }
+        }
+
+        if (needCaptureIndices.Count == 1)
+        {
+            int idx = needCaptureIndices[0];
+            var c = candidates[idx];
+            string thumb = CaptureWindowThumbnailDataUrl(c.Hwnd, 260, 156);
+            if (!string.IsNullOrEmpty(thumb)) StoreCachedThumbnail(c.Key, thumb);
+            thumbs[idx] = thumb;
+        }
+        else if (needCaptureIndices.Count > 1)
+        {
+            System.Threading.Tasks.Parallel.ForEach(
+                needCaptureIndices,
+                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 3 },
+                idx =>
+                {
+                    var c = candidates[idx];
+                    string thumb = CaptureWindowThumbnailDataUrl(c.Hwnd, 260, 156);
+                    if (!string.IsNullOrEmpty(thumb)) StoreCachedThumbnail(c.Key, thumb);
+                    thumbs[idx] = thumb;
+                });
+        }
+
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var c = candidates[i];
             result.Add(new AppWindowInfo
             {
-                Hwnd = hWnd.ToInt64(),
-                Title = title,
-                IsMinimized = minimized,
-                IsForeground = hWnd == effectiveFg && !minimized,
-                ThumbnailDataUrl = thumb
+                Hwnd = c.Key,
+                Title = c.Title,
+                IsMinimized = c.Minimized,
+                IsForeground = c.Foreground,
+                ThumbnailDataUrl = thumbs[i] ?? ""
             });
         }
         return result;
+    }
+
+    public static int CloseAllAppWindows(string appKey, RunningWindowSnapshot snapshot)
+    {
+        if (string.IsNullOrWhiteSpace(appKey)) return 0;
+        if (!snapshot.HandlesByExe.TryGetValue(appKey, out var list) || list.Count == 0) return 0;
+        int closed = 0;
+        foreach (IntPtr hWnd in list)
+        {
+            if (CloseWindow(hWnd)) closed++;
+        }
+        return closed;
+    }
+
+    private static void CacheThumbnailBeforeMinimize(IntPtr hWnd)
+    {
+        try
+        {
+            if (hWnd == IntPtr.Zero || !IsWindow(hWnd) || IsIconic(hWnd)) return;
+            string thumb = CaptureWindowThumbnailDataUrl(hWnd, 260, 156);
+            if (!string.IsNullOrEmpty(thumb))
+            {
+                StoreCachedThumbnail(hWnd.ToInt64(), thumb);
+            }
+        }
+        catch { }
+    }
+
+    private static void StoreCachedThumbnail(long hwndKey, string thumbDataUrl)
+    {
+        LastThumbnailCache[hwndKey] = (thumbDataUrl, Environment.TickCount64);
+        if (LastThumbnailCache.Count > 64)
+        {
+            foreach (long key in LastThumbnailCache.Keys.ToList())
+            {
+                if (!IsWindow(new IntPtr(key)))
+                {
+                    LastThumbnailCache.TryRemove(key, out _);
+                }
+            }
+        }
     }
 
     public static string ActivateOrToggleWindow(IntPtr hWnd, IntPtr lastExternalFg, bool toggleMinimize)
@@ -435,6 +703,7 @@ public static class SystemDesktopHelper
     public static bool MinimizeWindow(IntPtr hWnd)
     {
         if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return false;
+        CacheThumbnailBeforeMinimize(hWnd);
         return ShowWindow(hWnd, SwMinimize);
     }
 
@@ -504,7 +773,7 @@ public static class SystemDesktopHelper
         }
     }
 
-    private static string? TryGetProcessExeName(uint pid)
+    private static (string? ExeName, string? FullPath) TryGetProcessInfo(uint pid)
     {
         IntPtr hProc = OpenProcess(ProcessQueryLimitedInfo, false, pid);
         if (hProc != IntPtr.Zero)
@@ -515,7 +784,8 @@ public static class SystemDesktopHelper
                 int len = sb.Capacity;
                 if (QueryFullProcessImageName(hProc, 0, sb, ref len) && len > 0)
                 {
-                    return Path.GetFileName(sb.ToString(0, len)).ToLowerInvariant();
+                    string full = sb.ToString(0, len);
+                    return (Path.GetFileName(full).ToLowerInvariant(), full);
                 }
             }
             finally
@@ -527,11 +797,14 @@ public static class SystemDesktopHelper
         try
         {
             using var p = Process.GetProcessById((int)pid);
-            return string.IsNullOrWhiteSpace(p.ProcessName) ? null : $"{p.ProcessName.ToLowerInvariant()}.exe";
+            string? exe = string.IsNullOrWhiteSpace(p.ProcessName) ? null : $"{p.ProcessName.ToLowerInvariant()}.exe";
+            string? full = null;
+            try { full = p.MainModule?.FileName; } catch { }
+            return (exe, full);
         }
         catch
         {
-            return null;
+            return (null, null);
         }
     }
 

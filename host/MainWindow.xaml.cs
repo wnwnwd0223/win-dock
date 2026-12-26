@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -74,6 +75,13 @@ public partial class MainWindow : Window
     private IntPtr _lastExternalForegroundHwnd = IntPtr.Zero;
     private bool _isFullscreenActive = false;
     private string _lastRunningSig = "";
+    private string _lastRecentSig = "";
+    private readonly List<string> _recentAppOrder = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _recentIconCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _recentOrderLock = new();
+    private readonly WindowPeekOverlay _windowPeekOverlay = new();
+    private int _systemStateScanInFlight = 0;
+    private bool _dockVisibleForLive = true;
     private long _lastRecycleCount = -1;
     private long _lastRecycleBytes = -1;
     private WinForms.NotifyIcon? _trayIcon;
@@ -232,6 +240,7 @@ public partial class MainWindow : Window
         UpdateActualWindowPixelRect();
         var (cx, cy, cw, ch) = ComputeDesiredLiveCaptureRegionPx();
         _liveBackdropService?.Start(cx, cy, cw, ch);
+        _liveBackdropService?.SetPaused(!_dockVisibleForLive);
     }
 
     private (int x, int y, int w, int h) ComputeDesiredLiveCaptureRegionPx()
@@ -643,7 +652,11 @@ public partial class MainWindow : Window
                     uint initWebPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
                     var initSnap = SystemDesktopHelper.SnapshotRunningApps(_currentPid, initWebPid);
                     var initRunningMap = BuildRunningDockMap(initSnap);
+                    var initRecentApps = _config.Settings.ShowRecentApps
+                        ? BuildRecentRunningApps(initSnap)
+                        : new List<RunningAppSummary>();
                     _lastRunningSig = SerializeRunningSig(initRunningMap);
+                    _lastRecentSig = SerializeRecentSig(initRecentApps);
                     SendResponse(reqId, new
                     {
                         config = _config,
@@ -655,6 +668,7 @@ public partial class MainWindow : Window
                         recycleBin = new { itemCount = initRecycle.ItemCount, sizeBytes = initRecycle.SizeBytes },
                         knownFolders = SystemDesktopHelper.GetKnownFolders(),
                         runningApps = initRunningMap,
+                        recentApps = initRecentApps,
                         fullscreen = _isFullscreenActive
                     });
                     break;
@@ -673,6 +687,7 @@ public partial class MainWindow : Window
                         updated.Settings.BlurStrength = Math.Clamp(updated.Settings.BlurStrength, 0, 48);
                         updated.Settings.RefractionStrength = Math.Clamp(updated.Settings.RefractionStrength, 0, 140);
                         updated.Settings.GlassElasticity = Math.Clamp(updated.Settings.GlassElasticity, 0.0, 0.35);
+                        updated.Settings.MaxRecentApps = Math.Clamp(updated.Settings.MaxRecentApps, 4, 16);
 
                         bool prevAutoHide = _config.Settings.AutoHide;
                         _config = updated;
@@ -686,6 +701,7 @@ public partial class MainWindow : Window
                             SendEvent("edgeHover", new { active = false });
                         }
                         SendResponse(reqId, new { ok = true, hotkeyRegistered = _hotkeyRegistered });
+                        PushRunningAndRecentStateNow();
                     }
                     else
                     {
@@ -704,7 +720,14 @@ public partial class MainWindow : Window
                     UpdateLiveCaptureRegionFromState();
                     break;
 
+                case "setDockVisibility":
+                    bool vis = node["payload"]?["visible"]?.GetValue<bool>() ?? true;
+                    _dockVisibleForLive = vis;
+                    _liveBackdropService?.SetPaused(!vis);
+                    break;
+
                 case "launch":
+                    _windowPeekOverlay.HidePeek();
                     string? launchPath = node["payload"]?["path"]?.GetValue<string>();
                     bool forceNew = node["payload"]?["forceNew"]?.GetValue<bool>() ?? false;
                     if (!forceNew && _config.Settings.ShowRunningIndicators && !string.IsNullOrWhiteSpace(launchPath))
@@ -728,15 +751,18 @@ public partial class MainWindow : Window
 
                 case "listAppWindows":
                     string? listWinPath = node["payload"]?["path"]?.GetValue<string>();
+                    string? listWinAppKey = node["payload"]?["appKey"]?.GetValue<string>();
                     string? listWinReqId = reqId;
                     uint listWinWebPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
                     IntPtr snapFg = _lastExternalForegroundHwnd;
                     _ = Task.Run(() =>
                     {
                         var snap = SystemDesktopHelper.SnapshotRunningApps(_currentPid, listWinWebPid);
-                        var windows = !string.IsNullOrWhiteSpace(listWinPath)
-                            ? SystemDesktopHelper.ListAppWindows(listWinPath, snap, snapFg)
-                            : new List<AppWindowInfo>();
+                        var windows = !string.IsNullOrWhiteSpace(listWinAppKey)
+                            ? SystemDesktopHelper.ListAppWindowsByKey(listWinAppKey, snap, snapFg)
+                            : !string.IsNullOrWhiteSpace(listWinPath)
+                                ? SystemDesktopHelper.ListAppWindows(listWinPath, snap, snapFg)
+                                : new List<AppWindowInfo>();
                         Dispatcher.BeginInvoke(() =>
                         {
                             if (_isClosing) return;
@@ -745,7 +771,63 @@ public partial class MainWindow : Window
                     });
                     break;
 
+                case "activateAppByKey":
+                    _windowPeekOverlay.HidePeek();
+                    string? actAppKey = node["payload"]?["appKey"]?.GetValue<string>();
+                    if (!string.IsNullOrWhiteSpace(actAppKey))
+                    {
+                        uint actWebPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
+                        var actSnap = SystemDesktopHelper.SnapshotRunningApps(_currentPid, actWebPid);
+                        var (handled, actKeyAction) = SystemDesktopHelper.TryActivateOrToggleAppByKey(
+                            actAppKey,
+                            actSnap,
+                            _lastExternalForegroundHwnd);
+                        if (actKeyAction == "minimized") _lastExternalForegroundHwnd = IntPtr.Zero;
+                        SendResponse(reqId, new { ok = handled, action = actKeyAction });
+                    }
+                    else
+                    {
+                        SendResponse(reqId, new { ok = false, action = "none" });
+                    }
+                    break;
+
+                case "closeAppWindows":
+                    _windowPeekOverlay.HidePeek();
+                    string? closeAppKey = node["payload"]?["appKey"]?.GetValue<string>();
+                    if (!string.IsNullOrWhiteSpace(closeAppKey))
+                    {
+                        uint closeWebPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
+                        var closeSnap = SystemDesktopHelper.SnapshotRunningApps(_currentPid, closeWebPid);
+                        int closedCount = SystemDesktopHelper.CloseAllAppWindows(closeAppKey, closeSnap);
+                        SendResponse(reqId, new { ok = closedCount > 0, closed = closedCount });
+                    }
+                    else
+                    {
+                        SendResponse(reqId, new { ok = false, closed = 0 });
+                    }
+                    break;
+
+                case "peekWindow":
+                    long peekHwndVal = node["payload"]?["hwnd"]?.GetValue<long>() ?? 0;
+                    if (peekHwndVal != 0 && !_isClosing)
+                    {
+                        _liveBackdropService?.SetPaused(true);
+                        _windowPeekOverlay.ShowPeek(new IntPtr(peekHwndVal), _hwnd);
+                    }
+                    else
+                    {
+                        _windowPeekOverlay.HidePeek();
+                        _liveBackdropService?.SetPaused(!_dockVisibleForLive);
+                    }
+                    break;
+
+                case "endWindowPeek":
+                    _windowPeekOverlay.HidePeek();
+                    _liveBackdropService?.SetPaused(!_dockVisibleForLive);
+                    break;
+
                 case "activateWindow":
+                    _windowPeekOverlay.HidePeek();
                     long actHwndVal = node["payload"]?["hwnd"]?.GetValue<long>() ?? 0;
                     bool toggleMin = node["payload"]?["toggleMinimize"]?.GetValue<bool>() ?? true;
                     IntPtr actHwnd = new IntPtr(actHwndVal);
@@ -765,6 +847,7 @@ public partial class MainWindow : Window
                     break;
 
                 case "minimizeWindow":
+                    _windowPeekOverlay.HidePeek();
                     long minHwndVal = node["payload"]?["hwnd"]?.GetValue<long>() ?? 0;
                     IntPtr minHwnd = new IntPtr(minHwndVal);
                     bool minOk = SystemDesktopHelper.MinimizeWindow(minHwnd);
@@ -774,6 +857,7 @@ public partial class MainWindow : Window
                     break;
 
                 case "closeWindow":
+                    _windowPeekOverlay.HidePeek();
                     long clsHwndVal = node["payload"]?["hwnd"]?.GetValue<long>() ?? 0;
                     IntPtr clsHwnd = new IntPtr(clsHwndVal);
                     bool clsOk = SystemDesktopHelper.CloseWindow(clsHwnd);
@@ -1252,13 +1336,12 @@ public partial class MainWindow : Window
         }
     }
 
-    private Dictionary<string, int> BuildRunningDockMap(RunningWindowSnapshot snap)
+    private Dictionary<string, int> BuildRunningDockMap(RunningWindowSnapshot snap, List<DockEntry> itemsSnapshot)
     {
         var map = new Dictionary<string, int>();
-        if (_config?.Items == null) return map;
-        foreach (var entry in _config.Items)
+        foreach (var entry in itemsSnapshot)
         {
-            if (entry.Type == "app" && !string.IsNullOrWhiteSpace(entry.Path))
+            if ((entry.Type == "app" || entry.Type == "search") && !string.IsNullOrWhiteSpace(entry.Path))
             {
                 string? exe = SystemDesktopHelper.ResolveExecutableKey(entry.Path);
                 if (!string.IsNullOrEmpty(exe) && snap.CountsByExe.TryGetValue(exe, out int cnt) && cnt > 0)
@@ -1287,6 +1370,9 @@ public partial class MainWindow : Window
         return map;
     }
 
+    private Dictionary<string, int> BuildRunningDockMap(RunningWindowSnapshot snap) =>
+        BuildRunningDockMap(snap, _config?.Items?.ToList() ?? new List<DockEntry>());
+
     private static string SerializeRunningSig(Dictionary<string, int> map)
     {
         if (map.Count == 0) return "";
@@ -1295,57 +1381,230 @@ public partial class MainWindow : Window
         return string.Join(";", keys.ConvertAll(k => $"{k}:{map[k]}"));
     }
 
+    private List<RunningAppSummary> BuildRecentRunningApps(
+        RunningWindowSnapshot snap,
+        List<DockEntry> itemsSnapshot,
+        int maxRecentSetting,
+        IntPtr lastExternalFg)
+    {
+        var pinnedMainExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in itemsSnapshot)
+        {
+            // Exclude apps (and external search app bound to search icon) pinned on the left main Dock bar
+            if ((entry.Type == "app" || entry.Type == "search") && !string.IsNullOrWhiteSpace(entry.Path))
+            {
+                string? exe = SystemDesktopHelper.ResolveExecutableKey(entry.Path);
+                if (!string.IsNullOrEmpty(exe)) pinnedMainExes.Add(exe);
+            }
+        }
+
+        var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in snap.CountsByExe)
+        {
+            if (kv.Value > 0 && !pinnedMainExes.Contains(kv.Key))
+            {
+                activeKeys.Add(kv.Key);
+            }
+        }
+
+        List<string> orderedSnapshot;
+        lock (_recentOrderLock)
+        {
+            // Preserve stable launch order: drop exited apps, append newly launched apps at the end
+            _recentAppOrder.RemoveAll(k => !activeKeys.Contains(k));
+            foreach (var kv in snap.HandlesByExe)
+            {
+                if (activeKeys.Contains(kv.Key) && !_recentAppOrder.Contains(kv.Key, StringComparer.OrdinalIgnoreCase))
+                {
+                    _recentAppOrder.Add(kv.Key);
+                }
+            }
+            orderedSnapshot = new List<string>(_recentAppOrder);
+        }
+
+        int maxItems = Math.Clamp(maxRecentSetting, 4, 16);
+        IntPtr effectiveFg = snap.ForegroundHwnd != IntPtr.Zero && snap.ForegroundHwnd != _hwnd
+            ? snap.ForegroundHwnd
+            : lastExternalFg;
+
+        var list = new List<RunningAppSummary>();
+        foreach (string key in orderedSnapshot)
+        {
+            if (list.Count >= maxItems) break;
+            if (!snap.HandlesByExe.TryGetValue(key, out var handles) || handles.Count == 0) continue;
+
+            IntPtr primaryHwnd = handles[0];
+            snap.ExePathsByKey.TryGetValue(key, out string? exePath);
+
+            if (!_recentIconCache.TryGetValue(key, out string? iconUrl) || string.IsNullOrEmpty(iconUrl))
+            {
+                iconUrl = IconExtractor.ExtractWindowIconToCache(primaryHwnd, exePath, key, _iconsDir, 256) ?? "";
+                if (!string.IsNullOrEmpty(iconUrl))
+                {
+                    _recentIconCache[key] = iconUrl;
+                }
+            }
+
+            string name = SystemDesktopHelper.ResolveFriendlyAppName(key, exePath, primaryHwnd);
+            bool hasFg = effectiveFg != IntPtr.Zero && handles.Contains(effectiveFg);
+
+            list.Add(new RunningAppSummary
+            {
+                AppKey = key,
+                Name = name,
+                ExePath = exePath ?? "",
+                IconUrl = iconUrl,
+                WindowCount = handles.Count,
+                HasForeground = hasFg,
+                PrimaryHwnd = primaryHwnd.ToInt64()
+            });
+        }
+
+        return list;
+    }
+
+    private List<RunningAppSummary> BuildRecentRunningApps(RunningWindowSnapshot snap) =>
+        BuildRecentRunningApps(
+            snap,
+            _config?.Items?.ToList() ?? new List<DockEntry>(),
+            _config?.Settings.MaxRecentApps ?? 10,
+            _lastExternalForegroundHwnd);
+
+    private static string SerializeRecentSig(List<RunningAppSummary> apps)
+    {
+        if (apps.Count == 0) return "";
+        return string.Join("|", apps.ConvertAll(a => $"{a.AppKey}:{a.WindowCount}:{(a.HasForeground ? 1 : 0)}:{a.IconUrl}"));
+    }
+
+    private void PushRunningAndRecentStateNow()
+    {
+        TriggerBackgroundSystemStateScan(includeFullscreenAndRecycle: false);
+    }
+
+    private void TriggerBackgroundSystemStateScan(bool includeFullscreenAndRecycle)
+    {
+        if (_isClosing || _hwnd == IntPtr.Zero || !IsVisible) return;
+        if (Interlocked.Exchange(ref _systemStateScanInFlight, 1) == 1) return;
+
+        // Capture lightweight immutable inputs on UI thread (<0.05ms)
+        uint webPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
+        IntPtr dockHwnd = _hwnd;
+        IntPtr lastFg = _lastExternalForegroundHwnd;
+        bool isDialogOpen = _isDialogOpen;
+        bool autoHideFullscreen = _config.Settings.AutoHideFullscreen;
+        bool needRunning = _config.Settings.ShowRunningIndicators;
+        bool needRecent = _config.Settings.ShowRecentApps;
+        bool showRecycleBin = _config.Settings.ShowRecycleBin;
+        int maxRecent = _config.Settings.MaxRecentApps;
+        var itemsSnapshot = _config?.Items?.ToList() ?? new List<DockEntry>();
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (includeFullscreenAndRecycle)
+                {
+                    Win32Interop.EnsureWebViewCompanionWindowsClickThrough(webPid);
+                }
+
+                bool? nextFs = null;
+                if (includeFullscreenAndRecycle)
+                {
+                    nextFs = autoHideFullscreen &&
+                             !isDialogOpen &&
+                             SystemDesktopHelper.IsFullscreenForegroundActive(dockHwnd, _currentPid, webPid);
+                }
+
+                RunningWindowSnapshot? snap = (needRunning || needRecent)
+                    ? SystemDesktopHelper.SnapshotRunningApps(_currentPid, webPid)
+                    : null;
+
+                Dictionary<string, int>? runningMap = null;
+                string runningSig = "";
+                if (needRunning && snap != null)
+                {
+                    runningMap = BuildRunningDockMap(snap, itemsSnapshot);
+                    runningSig = SerializeRunningSig(runningMap);
+                }
+
+                List<RunningAppSummary>? recentList = null;
+                string recentSig = "";
+                if (needRecent && snap != null)
+                {
+                    recentList = BuildRecentRunningApps(snap, itemsSnapshot, maxRecent, lastFg);
+                    recentSig = SerializeRecentSig(recentList);
+                }
+
+                RecycleBinInfo? rb = null;
+                if (includeFullscreenAndRecycle && showRecycleBin)
+                {
+                    rb = SystemDesktopHelper.QueryRecycleBin();
+                }
+
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                {
+                    if (_isClosing) return;
+
+                    if (nextFs.HasValue && nextFs.Value != _isFullscreenActive)
+                    {
+                        _isFullscreenActive = nextFs.Value;
+                        SendEvent("fullscreenChanged", new { active = _isFullscreenActive });
+                    }
+
+                    if (needRunning && runningMap != null)
+                    {
+                        if (runningSig != _lastRunningSig)
+                        {
+                            _lastRunningSig = runningSig;
+                            SendEvent("runningAppsChanged", new { apps = runningMap });
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(_lastRunningSig))
+                    {
+                        _lastRunningSig = "";
+                        SendEvent("runningAppsChanged", new { apps = new Dictionary<string, int>() });
+                    }
+
+                    if (needRecent && recentList != null)
+                    {
+                        if (recentSig != _lastRecentSig)
+                        {
+                            _lastRecentSig = recentSig;
+                            SendEvent("recentAppsChanged", new { apps = recentList });
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(_lastRecentSig))
+                    {
+                        _lastRecentSig = "";
+                        lock (_recentOrderLock) { _recentAppOrder.Clear(); }
+                        SendEvent("recentAppsChanged", new { apps = new List<RunningAppSummary>() });
+                    }
+
+                    if (rb != null && (rb.ItemCount != _lastRecycleCount || rb.SizeBytes != _lastRecycleBytes))
+                    {
+                        _lastRecycleCount = rb.ItemCount;
+                        _lastRecycleBytes = rb.SizeBytes;
+                        SendEvent("recycleBinChanged", new { itemCount = rb.ItemCount, sizeBytes = rb.SizeBytes });
+                    }
+                });
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _systemStateScanInFlight, 0);
+            }
+        });
+    }
+
     private void StartSystemStateLoop()
     {
         _systemStateTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromMilliseconds(850)
+            Interval = TimeSpan.FromMilliseconds(950)
         };
         _systemStateTimer.Tick += (_, _) =>
         {
-            if (_isClosing || _hwnd == IntPtr.Zero || !IsVisible) return;
-            uint webPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
-            Win32Interop.EnsureWebViewCompanionWindowsClickThrough(webPid);
-
-            // 1. Fullscreen auto-avoidance
-            bool nextFs = _config.Settings.AutoHideFullscreen &&
-                          !_isDialogOpen &&
-                          SystemDesktopHelper.IsFullscreenForegroundActive(_hwnd, _currentPid, webPid);
-            if (nextFs != _isFullscreenActive)
-            {
-                _isFullscreenActive = nextFs;
-                SendEvent("fullscreenChanged", new { active = _isFullscreenActive });
-            }
-
-            // 2. Running app indicators
-            if (_config.Settings.ShowRunningIndicators)
-            {
-                var snap = SystemDesktopHelper.SnapshotRunningApps(_currentPid, webPid);
-                var runningMap = BuildRunningDockMap(snap);
-                string sig = SerializeRunningSig(runningMap);
-                if (sig != _lastRunningSig)
-                {
-                    _lastRunningSig = sig;
-                    SendEvent("runningAppsChanged", new { apps = runningMap });
-                }
-            }
-            else if (!string.IsNullOrEmpty(_lastRunningSig))
-            {
-                _lastRunningSig = "";
-                SendEvent("runningAppsChanged", new { apps = new Dictionary<string, int>() });
-            }
-
-            // 3. Recycle bin status
-            if (_config.Settings.ShowRecycleBin)
-            {
-                var rb = SystemDesktopHelper.QueryRecycleBin();
-                if (rb.ItemCount != _lastRecycleCount || rb.SizeBytes != _lastRecycleBytes)
-                {
-                    _lastRecycleCount = rb.ItemCount;
-                    _lastRecycleBytes = rb.SizeBytes;
-                    SendEvent("recycleBinChanged", new { itemCount = rb.ItemCount, sizeBytes = rb.SizeBytes });
-                }
-            }
+            TriggerBackgroundSystemStateScan(includeFullscreenAndRecycle: true);
         };
         _systemStateTimer.Start();
     }
@@ -1459,6 +1718,7 @@ public partial class MainWindow : Window
             // hover waves/tooltips never get stuck after switching the window back to click-through!
             if (_wasInsideInteractive && !insideInteractive && !_draggingInside)
             {
+                _windowPeekOverlay.HidePeek();
                 SendEvent("pointerLeftDock", new { });
             }
             _wasInsideInteractive = insideInteractive;
@@ -1475,6 +1735,8 @@ public partial class MainWindow : Window
                 {
                     _edgeTriggered = true;
                     _clickThroughGraceUntil = Environment.TickCount64 + 480;
+                    _dockVisibleForLive = true;
+                    _liveBackdropService?.SetPaused(false);
                     SendEvent("edgeHover", new { active = true });
                 }
                 else if (_edgeTriggered && !insideInteractive && !_hasOpenOverlay &&
@@ -1503,6 +1765,7 @@ public partial class MainWindow : Window
                         shouldBlockClickThrough = false;
                         SendEvent("edgeHover", new { active = false });
                     }
+                    _windowPeekOverlay.HidePeek();
                     SendEvent("outsideClick", new { dismissDock = _config.Settings.AutoHide });
                 }
             }
@@ -1712,11 +1975,13 @@ public partial class MainWindow : Window
         if (!_reallyExit)
         {
             e.Cancel = true;
+            _windowPeekOverlay.HidePeek();
             Hide();
             return;
         }
 
         _isClosing = true;
+        _windowPeekOverlay.Dispose();
         _hitTestTimer?.Stop();
         _systemStateTimer?.Stop();
         if (_hotkeyRegistered && _hwnd != IntPtr.Zero)

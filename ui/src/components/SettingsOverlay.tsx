@@ -1350,6 +1350,18 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                         }),
                     },
                     {
+                      label: '右侧最近打开板块',
+                      sub:
+                        settings.showRecentApps !== false
+                          ? '运行窗口 · 悬浮看预览'
+                          : '已隐藏右侧板块',
+                      value: settings.showRecentApps !== false,
+                      onClick: () =>
+                        onUpdateSettings({
+                          showRecentApps: settings.showRecentApps === false,
+                        }),
+                    },
+                    {
                       label: 'Alt+Space 命令栏',
                       sub: settings.globalHotkeyEnabled
                         ? hotkeyRegistered
@@ -1391,6 +1403,24 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     </button>
                   ))}
                 </div>
+
+                {settings.showRecentApps !== false && (
+                  <div className={`mt-2.5 p-2.5 rounded-2xl border ${subtleCard}`}>
+                    <div className="flex items-center justify-between text-[11.5px] mb-1.5">
+                      <span className="font-semibold">最近打开最多显示</span>
+                      <span className="tabular-nums opacity-75">{settings.maxRecentApps ?? 10} 个程序</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={4}
+                      max={16}
+                      step={1}
+                      value={settings.maxRecentApps ?? 10}
+                      onChange={(e) => onUpdateSettings({ maxRecentApps: Number(e.target.value) })}
+                      className="w-full accent-sky-400 cursor-pointer"
+                    />
+                  </div>
+                )}
               </motion.div>
             )}
           </AnimatePresence>

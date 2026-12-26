@@ -43,6 +43,8 @@ export const DEFAULT_SETTINGS: DockSettings = {
   autoHide: false,
   autoHideFullscreen: true,
   showRunningIndicators: true,
+  showRecentApps: true,
+  maxRecentApps: 10,
   showRecycleBin: true,
   showReflection: true,
   showTooltips: true,
@@ -223,6 +225,10 @@ class HostBridge {
     this.fire('setInteractiveRects', { rects, hasOpenOverlay })
   }
 
+  public setDockVisibility(visible: boolean): void {
+    this.fire('setDockVisibility', { visible })
+  }
+
   public async launch(
     path: string,
     forceNew = false
@@ -231,9 +237,21 @@ class HostBridge {
     return this.request('launch', { path, forceNew })
   }
 
-  public async listAppWindows(path: string): Promise<{ windows: AppWindowInfo[] }> {
+  public async listAppWindows(path: string, appKey?: string): Promise<{ windows: AppWindowInfo[] }> {
     if (!isWebViewHost()) return { windows: [] }
-    return this.request('listAppWindows', { path }, 6000)
+    return this.request('listAppWindows', { path, appKey }, 6000)
+  }
+
+  public async activateAppByKey(
+    appKey: string
+  ): Promise<{ ok: boolean; action?: 'activated' | 'minimized' | 'none' }> {
+    if (!isWebViewHost()) return { ok: true, action: 'activated' }
+    return this.request('activateAppByKey', { appKey })
+  }
+
+  public async closeAppWindows(appKey: string): Promise<{ ok: boolean; closed?: number }> {
+    if (!isWebViewHost()) return { ok: true, closed: 0 }
+    return this.request('closeAppWindows', { appKey })
   }
 
   public async activateWindow(
@@ -252,6 +270,14 @@ class HostBridge {
   public async closeWindow(hwnd: number): Promise<{ ok: boolean }> {
     if (!isWebViewHost()) return { ok: true }
     return this.request('closeWindow', { hwnd })
+  }
+
+  public peekWindow(hwnd: number): void {
+    this.fire('peekWindow', { hwnd })
+  }
+
+  public endWindowPeek(): void {
+    this.fire('endWindowPeek')
   }
 
   public async openLocation(path: string): Promise<void> {

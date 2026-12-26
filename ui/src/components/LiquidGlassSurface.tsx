@@ -224,6 +224,8 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     onBoundsChangeRef.current = onBoundsChange
     const freezeBackdropRef = useRef(freezeBackdrop)
     freezeBackdropRef.current = freezeBackdrop
+    const pausedRef = useRef(paused)
+    pausedRef.current = paused
 
     const [rect, setRect] = useState<{
       left: number
@@ -246,8 +248,8 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
       (forceRepaint = false) => {
         const canvas = bgCanvasRef.current
         if (!canvas) return
-        // While Genie is animating, hold the already-painted takeoff frame so the live surface matches the snapshot 1:1 on arrival
-        if (freezeBackdropRef.current && !forceRepaint && canvas.dataset.painted === '1') return
+        // While hidden or Genie-animating, hold the already-painted frame to save 100% GPU/CPU
+        if ((freezeBackdropRef.current || pausedRef.current) && !forceRepaint && canvas.dataset.painted === '1') return
 
         const el = containerRef.current
         if (el) {
@@ -382,16 +384,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
       const ro = new ResizeObserver(measureRect)
       ro.observe(el)
       window.addEventListener('resize', measureRect)
-      // ResizeObserver does NOT fire when the bubble merely MOVES (switching folders changes its left offset, same size),
-      // which left the canvas painted with the previous position => stale/shifted background. Poll position every frame (cheap, only updates on change).
-      let raf = 0
-      const loop = () => {
-        measureRect()
-        raf = requestAnimationFrame(loop)
-      }
-      raf = requestAnimationFrame(loop)
       return () => {
-        cancelAnimationFrame(raf)
         ro.disconnect()
         window.removeEventListener('resize', measureRect)
       }
@@ -399,15 +392,16 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     }, [viewport, backdropMode])
 
     const didMountLayoutEffect = useRef(false)
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (!didMountLayoutEffect.current) {
         didMountLayoutEffect.current = true
         return
       }
+      measureRect()
       const raf = requestAnimationFrame(measureRect)
       return () => cancelAnimationFrame(raf)
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [roundedClass, layoutKey])
+    }, [roundedClass, layoutKey, paused])
 
     // Ensure initial static wallpaper loads into shared store (never re-fetches live stream URLs)
     useEffect(() => {
@@ -420,12 +414,12 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
       return subscribeDecodedBackdrop(() => drawBackdropCanvas(false))
     }, [drawBackdropCanvas, rect, backdropUrl])
 
-    // When unfreezing after Genie finishes, smoothly resume drawing latest live frames without any jump
+    // When unfreezing after Genie finishes or resuming from auto-hide, smoothly repaint latest frame
     useEffect(() => {
-      if (!freezeBackdrop) {
+      if (!freezeBackdrop && !paused) {
         drawBackdropCanvas(false)
       }
-    }, [freezeBackdrop, drawBackdropCanvas])
+    }, [freezeBackdrop, paused, drawBackdropCanvas])
 
     // Exact 1:1 mapping to liquid-glass-react's internal `blur((overLight ? 12 : 4) + blurAmount * 32)`
     const blurBase = isLight ? 12 : 4

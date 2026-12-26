@@ -6,6 +6,7 @@ import {
   ArrowRightLeft,
   Download,
   ExternalLink,
+  EyeOff,
   FilePlus2,
   FolderOpen,
   FolderPlus,
@@ -14,12 +15,15 @@ import {
   Minus,
   Move,
   Pencil,
+  Pin,
+  Plus,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Trash2,
   Unlock,
+  XCircle,
 } from 'lucide-react'
 import type {
   AppWindowInfo,
@@ -31,6 +35,7 @@ import type {
   GroupColor,
   InteractiveRect,
   KnownFolders,
+  RecentRunningApp,
   RecycleBinState,
   SystemCommandId,
   ViewportMetrics,
@@ -46,7 +51,7 @@ import { DockBar } from './components/DockBar'
 import { GroupDrawer } from './components/GroupDrawer'
 import { SearchOverlay } from './components/SearchOverlay'
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu'
-import { WindowPreviewPopover } from './components/WindowPreviewPopover'
+import { WindowPreviewPopover, type WindowPreviewHeader } from './components/WindowPreviewPopover'
 
 const SettingsOverlay = lazy(() =>
   import('./components/SettingsOverlay').then((m) => ({ default: m.SettingsOverlay }))
@@ -88,6 +93,10 @@ export default function App() {
   const [dockHovered, setDockHovered] = useState(false)
   const [fullscreenActive, setFullscreenActive] = useState(false)
   const [runningApps, setRunningApps] = useState<Record<string, number>>({})
+  const [recentApps, setRecentApps] = useState<RecentRunningApp[]>([])
+  const [sessionHiddenApps, setSessionHiddenApps] = useState<
+    Record<string, { name: string; missingTicks: number }>
+  >({})
   const [recycleBin, setRecycleBin] = useState<RecycleBinState>({ itemCount: 0, sizeBytes: 0 })
   const [knownFolders, setKnownFolders] = useState<KnownFolders | null>(null)
   const [liveFolderCache, setLiveFolderCache] = useState<
@@ -96,7 +105,7 @@ export default function App() {
   const [liveFolderLoadingId, setLiveFolderLoadingId] = useState<string | null>(null)
   const [toastText, setToastText] = useState<string | null>(null)
   const [windowPreview, setWindowPreview] = useState<{
-    entry: DockEntry
+    entry: WindowPreviewHeader
     anchorX: number
     windows: AppWindowInfo[]
     loading: boolean
@@ -148,14 +157,24 @@ export default function App() {
   const previewOpenTimerRef = useRef<number | null>(null)
   const previewCloseTimerRef = useRef<number | null>(null)
   const previewReqSeqRef = useRef<number>(0)
+  const previewWindowsCacheRef = useRef<Map<string, AppWindowInfo[]>>(new Map())
+  const windowPreviewOpenRef = useRef<boolean>(false)
+  const peekStartTimerRef = useRef<number | null>(null)
+  const peekEndTimerRef = useRef<number | null>(null)
+  const activePeekHwndRef = useRef<number | null>(null)
   const groupCenterMap = useRef<Map<string, () => number>>(new Map())
   const replayTimerRef = useRef<number | null>(null)
+
+  windowPreviewOpenRef.current = Boolean(windowPreview)
 
   useEffect(() => {
     return () => {
       if (replayTimerRef.current) window.clearTimeout(replayTimerRef.current)
       if (previewOpenTimerRef.current) window.clearTimeout(previewOpenTimerRef.current)
       if (previewCloseTimerRef.current) window.clearTimeout(previewCloseTimerRef.current)
+      if (peekStartTimerRef.current) window.clearTimeout(peekStartTimerRef.current)
+      if (peekEndTimerRef.current) window.clearTimeout(peekEndTimerRef.current)
+      hostBridge.endWindowPeek()
     }
   }, [])
 
@@ -212,6 +231,38 @@ export default function App() {
     }
   }, [flushSaveConfig])
 
+  const syncRecentApps = useCallback((nextApps: RecentRunningApp[]) => {
+    setRecentApps(nextApps)
+    const activeSet = new Set(nextApps.map((a) => a.appKey.toLowerCase()))
+    setSessionHiddenApps((prev) => {
+      const keys = Object.keys(prev)
+      if (keys.length === 0) return prev
+      let changed = false
+      const next: Record<string, { name: string; missingTicks: number }> = {}
+      for (const key of keys) {
+        const entry = prev[key]
+        if (activeSet.has(key.toLowerCase())) {
+          if (entry.missingTicks !== 0) {
+            next[key] = { ...entry, missingTicks: 0 }
+            changed = true
+          } else {
+            next[key] = entry
+          }
+        } else {
+          // 2 consecutive missing polls (~1.7s) -> app fully closed; clear one-time hide so next launch shows it again
+          const nextMissing = entry.missingTicks + 1
+          if (nextMissing >= 2) {
+            changed = true
+          } else {
+            next[key] = { ...entry, missingTicks: nextMissing }
+            changed = true
+          }
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [])
+
   // Initial load
   useEffect(() => {
     hostBridge.getInitState().then((init) => {
@@ -224,9 +275,10 @@ export default function App() {
       if (init.recycleBin) setRecycleBin(init.recycleBin)
       if (init.knownFolders) setKnownFolders(init.knownFolders)
       if (init.runningApps) setRunningApps(init.runningApps)
+      if (Array.isArray(init.recentApps)) syncRecentApps(init.recentApps)
       if (typeof init.fullscreen === 'boolean') setFullscreenActive(init.fullscreen)
     })
-  }, [])
+  }, [syncRecentApps])
 
   const closeAllOverlays = useCallback(() => {
     setActiveGroupId(null)
@@ -236,6 +288,7 @@ export default function App() {
     setContextMenu(null)
     setRenameModal(null)
     setWindowPreview(null)
+    previewReqSeqRef.current += 1
     if (previewOpenTimerRef.current) {
       window.clearTimeout(previewOpenTimerRef.current)
       previewOpenTimerRef.current = null
@@ -244,6 +297,16 @@ export default function App() {
       window.clearTimeout(previewCloseTimerRef.current)
       previewCloseTimerRef.current = null
     }
+    if (peekStartTimerRef.current) {
+      window.clearTimeout(peekStartTimerRef.current)
+      peekStartTimerRef.current = null
+    }
+    if (peekEndTimerRef.current) {
+      window.clearTimeout(peekEndTimerRef.current)
+      peekEndTimerRef.current = null
+    }
+    activePeekHwndRef.current = null
+    hostBridge.endWindowPeek()
   }, [])
 
   const appendItemsToTarget = useCallback(
@@ -495,6 +558,11 @@ export default function App() {
         setRunningApps(payload.apps as Record<string, number>)
       }
     })
+    const offRecent = hostBridge.on('recentAppsChanged', (payload) => {
+      if (Array.isArray(payload?.apps)) {
+        syncRecentApps(payload.apps as RecentRunningApp[])
+      }
+    })
     const offRecycle = hostBridge.on('recycleBinChanged', (payload) => {
       if (payload && typeof payload.itemCount === 'number') {
         setRecycleBin({
@@ -526,11 +594,12 @@ export default function App() {
       offToggleSearch()
       offFullscreen()
       offRunning()
+      offRecent()
       offRecycle()
       offOpenedWith()
       offRecycled()
     }
-  }, [appendItemsToTarget, closeAllOverlays, commitDecodedBackdrop, maybeRefreshLiveBackdrop, showToast])
+  }, [appendItemsToTarget, closeAllOverlays, commitDecodedBackdrop, maybeRefreshLiveBackdrop, showToast, syncRecentApps])
 
   // Capture-phase global pointerdown closes ContextMenu even when child buttons stopPropagation
   useEffect(() => {
@@ -595,6 +664,17 @@ export default function App() {
     }
   }, [])
 
+  const visibleRecentApps = useMemo(() => {
+    if (config?.settings.showRecentApps === false) return []
+    return recentApps.filter((app) => !sessionHiddenApps[app.appKey.toLowerCase()])
+  }, [config?.settings.showRecentApps, recentApps, sessionHiddenApps])
+
+  const hiddenRecentEntries = useMemo(() => Object.entries(sessionHiddenApps), [sessionHiddenApps])
+  const recentAppsLayoutSig = useMemo(
+    () => visibleRecentApps.map((a) => a.appKey).join(','),
+    [visibleRecentApps]
+  )
+
   // Keep pointer arrow aligned when window resizes or Dock items/sizes shift
   useLayoutEffect(() => {
     if (!activeGroupId) return
@@ -609,6 +689,7 @@ export default function App() {
   }, [
     activeGroupId,
     config?.items,
+    recentAppsLayoutSig,
     config?.settings.iconSize,
     config?.settings.cornerStyle,
     updateAnchorForGroup,
@@ -628,6 +709,11 @@ export default function App() {
     (config?.settings.autoHide && !edgeHovered && !dockHovered && !hasOpenOverlay) ||
       (config?.settings.autoHideFullscreen && fullscreenActive && !hasOpenOverlay)
   )
+
+  // Pause DXGI live backdrop streaming cleanly (0% CPU/GPU) whenever the Dock is hidden
+  useEffect(() => {
+    hostBridge.setDockVisibility(!isDockHidden)
+  }, [isDockHidden])
 
   const pushInteractiveRectsNow = useCallback(() => {
     const st = latestStateRef.current
@@ -671,7 +757,7 @@ export default function App() {
     if (st.contextMenu) addUntransformedEl(menuRef.current, 4, 4, 4)
     if (st.renameModal) addUntransformedEl(renameRef.current, 4, 4, 4)
     if (!activeOverlay && windowPreviewRef.current) {
-      addUntransformedEl(windowPreviewRef.current, 8, 8, 24)
+      addUntransformedEl(windowPreviewRef.current, 10, 10, 36)
     }
 
     const sig = `${hasOpenOverlay ? 1 : 0}|${rects
@@ -715,6 +801,7 @@ export default function App() {
     renameModal,
     windowPreview,
     config?.items.length,
+    recentAppsLayoutSig,
     config?.settings.iconSize,
     config?.settings.bottomMargin,
     config?.settings.dockOffsetX,
@@ -818,6 +905,10 @@ export default function App() {
         setActiveGroupId(null)
         setSettingsOpen(false)
         setScanTargetGroupId(undefined)
+        if (entry.path) {
+          setSearchOpen(false)
+          return await handleLaunch(entry.name || '搜索', entry.path, shiftKey, 230)
+        }
         if (!st.searchOpen) await maybeRefreshLiveBackdrop()
         setSearchOpen((v) => !v)
       } else if (entry.type === 'app') {
@@ -828,6 +919,57 @@ export default function App() {
     },
     [handleLaunch, maybeRefreshLiveBackdrop, refreshLiveFolder, updateAnchorForGroup]
   )
+
+  const handleEndWindowPeek = useCallback((immediate = false) => {
+    if (peekStartTimerRef.current) {
+      window.clearTimeout(peekStartTimerRef.current)
+      peekStartTimerRef.current = null
+    }
+    if (immediate) {
+      if (peekEndTimerRef.current) {
+        window.clearTimeout(peekEndTimerRef.current)
+        peekEndTimerRef.current = null
+      }
+      if (activePeekHwndRef.current !== null) {
+        activePeekHwndRef.current = null
+        hostBridge.endWindowPeek()
+      }
+      return
+    }
+    if (peekEndTimerRef.current) window.clearTimeout(peekEndTimerRef.current)
+    peekEndTimerRef.current = window.setTimeout(() => {
+      peekEndTimerRef.current = null
+      if (activePeekHwndRef.current !== null) {
+        activePeekHwndRef.current = null
+        hostBridge.endWindowPeek()
+      }
+    }, 95)
+  }, [])
+
+  const handlePeekWindow = useCallback((win: AppWindowInfo) => {
+    if (peekEndTimerRef.current) {
+      window.clearTimeout(peekEndTimerRef.current)
+      peekEndTimerRef.current = null
+    }
+    if (peekStartTimerRef.current) {
+      window.clearTimeout(peekStartTimerRef.current)
+      peekStartTimerRef.current = null
+    }
+    // Instant switch if already peeking another window; brief 140ms hover-intent delay on first enter
+    if (activePeekHwndRef.current !== null) {
+      if (activePeekHwndRef.current !== win.hwnd) {
+        activePeekHwndRef.current = win.hwnd
+        hostBridge.peekWindow(win.hwnd)
+      }
+      return
+    }
+    peekStartTimerRef.current = window.setTimeout(() => {
+      peekStartTimerRef.current = null
+      if (!windowPreviewOpenRef.current) return
+      activePeekHwndRef.current = win.hwnd
+      hostBridge.peekWindow(win.hwnd)
+    }, 140)
+  }, [])
 
   const cancelPreviewTimers = useCallback(() => {
     if (previewOpenTimerRef.current) {
@@ -848,9 +990,11 @@ export default function App() {
     if (previewCloseTimerRef.current) window.clearTimeout(previewCloseTimerRef.current)
     previewCloseTimerRef.current = window.setTimeout(() => {
       previewCloseTimerRef.current = null
+      previewReqSeqRef.current += 1
+      handleEndWindowPeek(true)
       setWindowPreview(null)
-    }, 240)
-  }, [])
+    }, 340)
+  }, [handleEndWindowPeek])
 
   const handleAppHoverPreview = useCallback(
     (entry: DockEntry | null, centerX: number, runningCount: number) => {
@@ -860,25 +1004,244 @@ export default function App() {
         return
       }
       cancelPreviewTimers()
+      const delay = windowPreviewOpenRef.current ? 45 : 110
       previewOpenTimerRef.current = window.setTimeout(async () => {
         previewOpenTimerRef.current = null
         const seq = ++previewReqSeqRef.current
+        const cached = previewWindowsCacheRef.current.get(entry.id)
         setWindowPreview((prev) =>
           prev && prev.entry.id === entry.id
             ? { ...prev, anchorX: centerX }
-            : { entry, anchorX: centerX, windows: [], loading: true }
+            : { entry, anchorX: centerX, windows: cached ?? [], loading: !cached }
         )
         const res = await hostBridge.listAppWindows(entry.path)
         if (seq !== previewReqSeqRef.current) return
         const list = res.windows ?? []
         if (list.length < 2) {
+          previewWindowsCacheRef.current.delete(entry.id)
           setWindowPreview(null)
           return
         }
+        previewWindowsCacheRef.current.set(entry.id, list)
         setWindowPreview({ entry, anchorX: centerX, windows: list, loading: false })
-      }, 140)
+      }, delay)
     },
     [cancelPreviewTimers, scheduleHideWindowPreview]
+  )
+
+  const handleRecentAppHoverPreview = useCallback(
+    (app: RecentRunningApp | null, centerX: number) => {
+      const st = latestStateRef.current
+      if (
+        !app ||
+        st.activeGroupId ||
+        st.searchOpen ||
+        st.settingsOpen ||
+        st.scanTargetGroupId !== undefined ||
+        st.contextMenu
+      ) {
+        scheduleHideWindowPreview()
+        return
+      }
+      cancelPreviewTimers()
+      const header: WindowPreviewHeader = {
+        id: `recent-${app.appKey}`,
+        name: app.name,
+        iconUrl: app.iconUrl,
+        path: app.exePath,
+        appKey: app.appKey,
+        isRecent: true,
+      }
+      const delay = windowPreviewOpenRef.current ? 45 : 95
+      previewOpenTimerRef.current = window.setTimeout(async () => {
+        previewOpenTimerRef.current = null
+        const seq = ++previewReqSeqRef.current
+        const cached = previewWindowsCacheRef.current.get(header.id)
+        setWindowPreview((prev) =>
+          prev && prev.entry.id === header.id
+            ? { ...prev, entry: header, anchorX: centerX }
+            : { entry: header, anchorX: centerX, windows: cached ?? [], loading: !cached }
+        )
+        const res = await hostBridge.listAppWindows(app.exePath, app.appKey)
+        if (seq !== previewReqSeqRef.current) return
+        const list = res.windows ?? []
+        if (list.length === 0) {
+          previewWindowsCacheRef.current.delete(header.id)
+          setWindowPreview(null)
+          return
+        }
+        previewWindowsCacheRef.current.set(header.id, list)
+        setWindowPreview({ entry: header, anchorX: centerX, windows: list, loading: false })
+      }, delay)
+    },
+    [cancelPreviewTimers, scheduleHideWindowPreview]
+  )
+
+  const handleRecentAppClick = useCallback(
+    async (
+      app: RecentRunningApp,
+      _restingCenterX: number,
+      shiftKey: boolean
+    ): Promise<'activated' | 'minimized' | 'launched' | void> => {
+      if (autoHideDismissTimerRef.current) {
+        window.clearTimeout(autoHideDismissTimerRef.current)
+        autoHideDismissTimerRef.current = null
+      }
+      setContextMenu(null)
+      setRenameModal(null)
+      setWindowPreview(null)
+      cancelPreviewTimers()
+      if (latestStateRef.current.activeGroupId) setActiveGroupId(null)
+
+      if (shiftKey && app.exePath) {
+        return await handleLaunch(app.name, app.exePath, true, 230)
+      }
+      const res = await hostBridge.activateAppByKey(app.appKey)
+      if (res.ok && latestStateRef.current.config?.settings.autoHide) {
+        scheduleDismissAutoHideDock(230)
+      }
+      if (res.action === 'activated' || res.action === 'minimized') {
+        return res.action
+      }
+    },
+    [cancelPreviewTimers, handleLaunch, scheduleDismissAutoHideDock]
+  )
+
+  const restoreHiddenRecentApps = useCallback(() => {
+    setSessionHiddenApps({})
+    showToast('已恢复全部本次隐藏的最近程序')
+  }, [showToast])
+
+  const handleRecentAppContextMenu = useCallback(
+    (e: React.MouseEvent, app: RecentRunningApp) => {
+      const st = latestStateRef.current
+      const lightNow = st.config
+        ? resolveColorMode(st.config.settings.colorMode, st.systemLight) === 'light'
+        : false
+      cancelPreviewTimers()
+      setWindowPreview(null)
+      const normalizedKey = app.appKey.toLowerCase()
+      const items: ContextMenuItem[] = [
+        {
+          label: '本次运行中隐藏此程序',
+          icon: <EyeOff className={`w-4 h-4 ${lightNow ? 'text-amber-600' : 'text-amber-400'}`} />,
+          onClick: () => {
+            setSessionHiddenApps((prev) => ({
+              ...prev,
+              [normalizedKey]: { name: app.name, missingTicks: 0 },
+            }))
+            setWindowPreview(null)
+            showToast(`已临时隐藏「${app.name}」，关闭重开后自动恢复`)
+          },
+        },
+      ]
+
+      if (app.exePath) {
+        items.push(
+          {
+            label: '固定到左侧主栏',
+            icon: <Pin className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+            dividerBefore: true,
+            onClick: () => {
+              appendItemsToTarget(null, [
+                {
+                  id: `app_${Date.now().toString(36)}`,
+                  name: app.name,
+                  path: app.exePath,
+                  iconUrl: app.iconUrl,
+                },
+              ])
+            },
+          },
+          {
+            label: '打开新窗口',
+            icon: <Plus className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
+            onClick: () => {
+              handleLaunch(app.name, app.exePath, true, 160)
+            },
+          },
+          {
+            label: '打开所在文件夹',
+            icon: <FolderOpen className={`w-4 h-4 ${lightNow ? 'text-slate-600' : 'text-white/75'}`} />,
+            onClick: () => {
+              hostBridge.openLocation(app.exePath)
+            },
+          }
+        )
+      }
+
+      if (hiddenRecentEntries.length > 0) {
+        items.push({
+          label: `恢复已隐藏的最近程序（${hiddenRecentEntries.length}）`,
+          icon: <RotateCcw className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
+          dividerBefore: true,
+          onClick: restoreHiddenRecentApps,
+        })
+      }
+
+      items.push({
+        label: app.windowCount > 1 ? `关闭全部窗口（${app.windowCount}）` : '关闭窗口',
+        icon: <XCircle className="w-4 h-4" />,
+        danger: true,
+        dividerBefore: true,
+        onClick: async () => {
+          await hostBridge.closeAppWindows(app.appKey)
+        },
+      })
+
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        items,
+      })
+    },
+    [appendItemsToTarget, cancelPreviewTimers, handleLaunch, hiddenRecentEntries.length, restoreHiddenRecentApps, showToast]
+  )
+
+  const handleDividerContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      const st = latestStateRef.current
+      const lightNow = st.config
+        ? resolveColorMode(st.config.settings.colorMode, st.systemLight) === 'light'
+        : false
+      const items: ContextMenuItem[] = []
+      if (hiddenRecentEntries.length > 0) {
+        items.push({
+          label: `恢复全部已隐藏程序（${hiddenRecentEntries.length}）`,
+          icon: <RotateCcw className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
+          onClick: restoreHiddenRecentApps,
+        })
+        hiddenRecentEntries.slice(0, 8).forEach(([key, info], idx) => {
+          items.push({
+            label: `恢复「${info.name}」`,
+            icon: <RefreshCw className={`w-3.5 h-3.5 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+            dividerBefore: idx === 0,
+            onClick: () => {
+              setSessionHiddenApps((prev) => {
+                const next = { ...prev }
+                delete next[key]
+                return next
+              })
+              showToast(`已恢复显示「${info.name}」`)
+            },
+          })
+        })
+      }
+      items.push({
+        label: '隐藏右侧「最近打开」板块',
+        icon: <EyeOff className={`w-4 h-4 ${lightNow ? 'text-slate-600' : 'text-white/75'}`} />,
+        dividerBefore: items.length > 0,
+        onClick: () => {
+          persistConfig((prev) => ({
+            ...prev,
+            settings: { ...prev.settings, showRecentApps: false },
+          }))
+          showToast('已关闭右侧最近打开板块，可在设置中随时重新开启')
+        },
+      })
+      setContextMenu({ x: e.clientX, y: e.clientY, items })
+    },
+    [hiddenRecentEntries, persistConfig, restoreHiddenRecentApps, showToast]
   )
 
   const handleAddGroup = useCallback(() => {
@@ -1047,6 +1410,7 @@ export default function App() {
           'iconSize',
           'bottomMargin',
           'dockOffsetX',
+          'maxRecentApps',
         ].includes(k)
       )
     persistConfig(
@@ -1262,6 +1626,16 @@ export default function App() {
                 },
               ]
             : []),
+          ...(hiddenRecentEntries.length > 0
+            ? [
+                {
+                  label: `恢复已隐藏的最近程序（${hiddenRecentEntries.length}）`,
+                  icon: <RotateCcw className={`w-4 h-4 ${lightNow ? 'text-emerald-600' : 'text-emerald-400'}`} />,
+                  dividerBefore: true,
+                  onClick: restoreHiddenRecentApps,
+                },
+              ]
+            : []),
           {
             label: '材质、动效与设置',
             icon: <SlidersHorizontal className="w-4 h-4" />,
@@ -1277,9 +1651,11 @@ export default function App() {
       handleAddLiveFolder,
       handleAddSpacer,
       handleToggleSettings,
+      hiddenRecentEntries.length,
       knownFolders,
       openScanImportFor,
       recycleBin.itemCount,
+      restoreHiddenRecentApps,
       showToast,
     ]
   )
@@ -1778,7 +2154,7 @@ export default function App() {
   const liveBottomMargin = dockDragPos ? dockDragPos.bottomMargin : settings.bottomMargin
   const liveDockOffsetX = dockDragPos ? dockDragPos.offsetX : (settings.dockOffsetX ?? 0)
   const renameBottomPx = liveBottomMargin + settings.iconSize + 52
-  const glassLayoutKey = `${liveBottomMargin}-${liveDockOffsetX}-${settings.iconSize}-${settings.dockStyle}-${settings.shelfLength}-${settings.shelfDepth}-${settings.shelfThickness}-${settings.shelfTilt}-${settings.shelfTaper ?? 50}-${isDockHidden ? 1 : 0}`
+  const glassLayoutKey = `${liveBottomMargin}-${liveDockOffsetX}-${settings.iconSize}-${settings.dockStyle}-${settings.shelfLength}-${settings.shelfDepth}-${settings.shelfThickness}-${settings.shelfTilt}-${settings.shelfTaper ?? 50}-${isDockHidden ? 1 : 0}-${recentAppsLayoutSig}`
 
   return (
     <div
@@ -2134,7 +2510,7 @@ export default function App() {
           )}
           {!activeOverlayKind && windowPreview && (
             <WindowPreviewPopover
-              key={`window-preview-${windowPreview.entry.id}`}
+              key="overlay-window-preview"
               entry={windowPreview.entry}
               anchorCenterX={windowPreview.anchorX}
               windows={windowPreview.windows}
@@ -2157,11 +2533,19 @@ export default function App() {
               onMouseEnter={cancelPreviewTimers}
               onMouseLeave={scheduleHideWindowPreview}
               onSyncRects={schedulePushRects}
+              onPeekWindow={handlePeekWindow}
+              onEndPeek={handleEndWindowPeek}
               onSelectWindow={async (win) => {
+                const isRecent = Boolean(windowPreview.entry.isRecent)
+                handleEndWindowPeek(true)
                 setWindowPreview(null)
-                await hostBridge.activateWindow(win.hwnd, true)
+                await hostBridge.activateWindow(win.hwnd, !isRecent)
+                if (latestStateRef.current.config?.settings.autoHide) {
+                  scheduleDismissAutoHideDock(160)
+                }
               }}
               onMinimizeWindow={async (win) => {
+                handleEndWindowPeek(true)
                 await hostBridge.minimizeWindow(win.hwnd)
                 setWindowPreview((prev) =>
                   prev
@@ -2169,7 +2553,7 @@ export default function App() {
                         ...prev,
                         windows: prev.windows.map((w) =>
                           w.hwnd === win.hwnd
-                            ? { ...w, isMinimized: true, isForeground: false, thumbnailDataUrl: '' }
+                            ? { ...w, isMinimized: true, isForeground: false }
                             : w
                         ),
                       }
@@ -2177,6 +2561,7 @@ export default function App() {
                 )
               }}
               onCloseWindow={async (win) => {
+                handleEndWindowPeek(true)
                 await hostBridge.closeWindow(win.hwnd)
                 setWindowPreview((prev) => {
                   if (!prev) return null
@@ -2186,6 +2571,7 @@ export default function App() {
               }}
               onNewWindow={async () => {
                 const targetEntry = windowPreview.entry
+                handleEndWindowPeek(true)
                 setWindowPreview(null)
                 await handleLaunch(targetEntry.name, targetEntry.path, true)
               }}
@@ -2274,12 +2660,17 @@ export default function App() {
           showTooltips={settings.showTooltips}
           showRunningIndicators={settings.showRunningIndicators}
           runningApps={runningApps}
+          recentApps={visibleRecentApps}
+          hiddenRecentCount={hiddenRecentEntries.length}
           layoutKey={glassLayoutKey}
           paused={isDockHidden}
           onBoundsChange={schedulePushRects}
           dockRef={dockRef}
           onItemClick={handleDockItemClick}
           onItemContextMenu={handleItemContextMenu}
+          onRecentAppClick={handleRecentAppClick}
+          onRecentAppContextMenu={handleRecentAppContextMenu}
+          onDividerContextMenu={handleDividerContextMenu}
           onDockContextMenu={handleDockContextMenu}
           onReorder={handleDockReorder}
           onDropFiles={handleDockDropFiles}
@@ -2287,6 +2678,7 @@ export default function App() {
           onStartDockDrag={handleStartDockDrag}
           onResetDockPosition={handleResetDockPosition}
           onAppHoverPreview={handleAppHoverPreview}
+          onRecentAppHoverPreview={handleRecentAppHoverPreview}
           registerGroupCenter={registerGroupCenter}
         />
       </motion.div>

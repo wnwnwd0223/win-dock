@@ -1,11 +1,10 @@
-import React, { useLayoutEffect, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useState } from 'react'
 import { motion } from 'motion/react'
 import { AppWindow, Minus, Plus, X } from 'lucide-react'
 import type {
   AppWindowInfo,
   BackdropMode,
   CornerStyle,
-  DockEntry,
   GlassMaterial,
   MotionFeel,
   ResolvedColorMode,
@@ -14,8 +13,17 @@ import type {
 import { getCornerRadiusClass, getMotionFeel, getPointerStyle } from '../theme/designTokens'
 import { LiquidGlassSurface } from './LiquidGlassSurface'
 
+export interface WindowPreviewHeader {
+  id: string
+  name: string
+  iconUrl: string
+  path: string
+  appKey?: string
+  isRecent?: boolean
+}
+
 interface WindowPreviewPopoverProps {
-  entry: DockEntry
+  entry: WindowPreviewHeader
   anchorCenterX: number
   windows: AppWindowInfo[]
   loading: boolean
@@ -40,6 +48,8 @@ interface WindowPreviewPopoverProps {
   onSelectWindow: (win: AppWindowInfo) => void
   onMinimizeWindow: (win: AppWindowInfo) => void
   onCloseWindow: (win: AppWindowInfo) => void
+  onPeekWindow?: (win: AppWindowInfo) => void
+  onEndPeek?: (immediate?: boolean) => void
   onNewWindow: () => void
 }
 
@@ -69,6 +79,8 @@ export const WindowPreviewPopover: React.FC<WindowPreviewPopoverProps> = ({
   onSelectWindow,
   onMinimizeWindow,
   onCloseWindow,
+  onPeekWindow,
+  onEndPeek,
   onNewWindow,
 }) => {
   const isLight = resolvedMode === 'light'
@@ -111,19 +123,33 @@ export const WindowPreviewPopover: React.FC<WindowPreviewPopoverProps> = ({
 
   const pointerLeft = Math.max(28, Math.min(bounds.width - 28, anchorCenterX - bounds.left))
 
+  useEffect(() => {
+    return () => {
+      onEndPeek?.(true)
+    }
+  }, [onEndPeek])
+
   return (
     <div className="w-full flex justify-start pointer-events-none">
       <motion.div
-        initial={{ opacity: 0, y: 12, scale: 0.94 }}
+        initial={{ opacity: 0, y: 10, scale: 0.95 }}
         animate={{
           opacity: 1,
           y: 0,
           scale: 1,
-          transition: { type: 'spring', stiffness: feel.spring.stiffness * 1.1, damping: feel.spring.damping, mass: 0.68 },
+          transition: {
+            type: 'spring',
+            stiffness: feel.spring.stiffness * 1.1,
+            damping: feel.spring.damping,
+            mass: 0.68,
+          },
         }}
         exit={{ opacity: 0, y: 8, scale: 0.96, transition: { duration: 0.11, ease: [0.32, 0.72, 0, 1] } }}
         onMouseEnter={onMouseEnter}
-        onMouseLeave={onMouseLeave}
+        onMouseLeave={() => {
+          onEndPeek?.(false)
+          onMouseLeave()
+        }}
         style={{
           marginLeft: bounds.left,
           transformOrigin: `${pointerLeft}px bottom`,
@@ -145,7 +171,7 @@ export const WindowPreviewPopover: React.FC<WindowPreviewPopoverProps> = ({
           specularIntensity={specularIntensity}
           saturationBoost={saturationBoost}
           roundedClass={roundedClass}
-          layoutKey={layoutKey}
+          layoutKey={`${layoutKey ?? ''}-${Math.round(bounds.left)}-${entry.id}`}
           disableSvgRefract
           onBoundsChange={onSyncRects}
           contentClassName="px-3.5 pt-2.5 pb-3"
@@ -170,22 +196,24 @@ export const WindowPreviewPopover: React.FC<WindowPreviewPopoverProps> = ({
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                onNewWindow()
-              }}
-              title="新建一个窗口"
-              className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
-                isLight
-                  ? 'bg-slate-900/7 hover:bg-slate-900/14 text-slate-700'
-                  : 'bg-white/10 hover:bg-white/20 text-white/85'
-              }`}
-            >
-              <Plus className="w-3 h-3" />
-              <span>新窗口</span>
-            </button>
+            {entry.path && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onNewWindow()
+                }}
+                title="新建一个窗口"
+                className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
+                  isLight
+                    ? 'bg-slate-900/7 hover:bg-slate-900/14 text-slate-700'
+                    : 'bg-white/10 hover:bg-white/20 text-white/85'
+                }`}
+              >
+                <Plus className="w-3 h-3" />
+                <span>新窗口</span>
+              </button>
+            )}
           </div>
 
           {/* Horizontal Live Window Preview Cards */}
@@ -202,7 +230,14 @@ export const WindowPreviewPopover: React.FC<WindowPreviewPopoverProps> = ({
                   tabIndex={0}
                   onClick={(e) => {
                     e.stopPropagation()
+                    onEndPeek?.(true)
                     onSelectWindow(win)
+                  }}
+                  onMouseEnter={() => {
+                    onPeekWindow?.(win)
+                  }}
+                  onMouseLeave={() => {
+                    onEndPeek?.(false)
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -210,7 +245,15 @@ export const WindowPreviewPopover: React.FC<WindowPreviewPopoverProps> = ({
                       onSelectWindow(win)
                     }
                   }}
-                  title={`${win.title}\n${win.isForeground ? '点击收起（最小化）' : '点击切换到此窗口'}`}
+                  title={`${win.title}\n${
+                    entry.isRecent
+                      ? win.isMinimized
+                        ? '点击恢复并打开此窗口'
+                        : '点击切换到此窗口'
+                      : win.isForeground
+                        ? '点击收起（最小化）'
+                        : '点击切换到此窗口'
+                  }`}
                   className={`group relative flex flex-col w-[196px] shrink-0 rounded-2xl p-1.5 border cursor-pointer transition-all duration-150 ${
                     win.isForeground
                       ? isLight
@@ -295,7 +338,7 @@ export const WindowPreviewPopover: React.FC<WindowPreviewPopoverProps> = ({
                         src={win.thumbnailDataUrl}
                         alt={win.title}
                         draggable={false}
-                        className="w-full h-full object-cover object-top"
+                        className={`w-full h-full object-cover object-top ${win.isMinimized ? 'opacity-75' : ''}`}
                       />
                     ) : (
                       <div className="flex flex-col items-center justify-center gap-1.5 opacity-75">
@@ -311,11 +354,15 @@ export const WindowPreviewPopover: React.FC<WindowPreviewPopoverProps> = ({
                     )}
 
                     {/* Subtle state pill in bottom-right */}
-                    {win.isForeground && (
+                    {win.isForeground ? (
                       <span className="pointer-events-none absolute right-1.5 bottom-1.5 px-1.5 py-[1px] rounded-md text-[9.5px] font-medium bg-sky-500/90 text-white shadow-xs">
-                        当前 · 点它收起
+                        {entry.isRecent ? '当前窗口' : '当前 · 点它收起'}
                       </span>
-                    )}
+                    ) : win.isMinimized && win.thumbnailDataUrl ? (
+                      <span className="pointer-events-none absolute right-1.5 bottom-1.5 px-1.5 py-[1px] rounded-md text-[9.5px] font-medium bg-slate-900/78 text-white/90 shadow-xs">
+                        已最小化 · 点击恢复
+                      </span>
+                    ) : null}
                   </div>
                 </div>
               ))}
@@ -323,7 +370,7 @@ export const WindowPreviewPopover: React.FC<WindowPreviewPopoverProps> = ({
           )}
         </LiquidGlassSurface>
 
-        {/* Pointer Arrow aligned to hovered Dock icon */}
+        {/* Pointer Arrow aligned to hovered Dock icon + invisible bottom hover bridge down to Dock */}
         <div
           style={{ transform: `translate3d(${Math.round(pointerLeft - 10)}px, 0, 0)` }}
           className="pointer-events-none relative h-[10px] w-[20px] -mt-[0.5px]"
@@ -339,6 +386,10 @@ export const WindowPreviewPopover: React.FC<WindowPreviewPopoverProps> = ({
             />
           </svg>
         </div>
+        <div
+          aria-hidden="true"
+          className="absolute left-0 right-0 -bottom-4 h-6 pointer-events-auto"
+        />
       </motion.div>
     </div>
   )

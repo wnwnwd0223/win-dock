@@ -83,6 +83,16 @@ export interface AppWindowInfo {
   thumbnailDataUrl: string
 }
 
+export interface RecentRunningApp {
+  appKey: string
+  name: string
+  exePath: string
+  iconUrl: string
+  windowCount: number
+  hasForeground: boolean
+  primaryHwnd: number
+}
+
 export interface KnownFolders {
   downloads: string
   desktop: string
@@ -111,6 +121,8 @@ export interface DockSettings {
   autoHide: boolean
   autoHideFullscreen: boolean
   showRunningIndicators: boolean
+  showRecentApps?: boolean
+  maxRecentApps?: number
   showRecycleBin: boolean
   showReflection: boolean
   showTooltips: boolean
@@ -187,5 +199,6 @@ export interface InitStatePayload {
   recycleBin?: RecycleBinState
   knownFolders?: KnownFolders
   runningApps?: Record<string, number>
+  recentApps?: RecentRunningApp[]
   fullscreen?: boolean
 }

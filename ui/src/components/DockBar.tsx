@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import {
   AnimatePresence,
   animate,
@@ -29,6 +29,7 @@ import type {
   GroupColor,
   HoverEffect,
   MotionFeel,
+  RecentRunningApp,
   ResolvedColorMode,
   ViewportMetrics,
 } from '../types/dock'
@@ -90,6 +91,8 @@ interface DockBarProps {
   showTooltips: boolean
   showRunningIndicators: boolean
   runningApps: Record<string, number>
+  recentApps: RecentRunningApp[]
+  hiddenRecentCount?: number
   layoutKey?: string | number
   paused?: boolean
   onBoundsChange?: () => void
@@ -100,6 +103,13 @@ interface DockBarProps {
     shiftKey: boolean
   ) => Promise<'activated' | 'minimized' | 'launched' | void> | void
   onItemContextMenu: (e: React.MouseEvent, entry: DockEntry) => void
+  onRecentAppClick: (
+    app: RecentRunningApp,
+    restingCenterX: number,
+    shiftKey: boolean
+  ) => Promise<'activated' | 'minimized' | 'launched' | void> | void
+  onRecentAppContextMenu: (e: React.MouseEvent, app: RecentRunningApp) => void
+  onDividerContextMenu?: (e: React.MouseEvent) => void
   onDockContextMenu: (e: React.MouseEvent) => void
   onReorder: (activeId: string, overId: string) => void
   onDropFiles: (files: FileList, targetGroupId: string | null) => void
@@ -107,13 +117,16 @@ interface DockBarProps {
   onStartDockDrag: (e: React.PointerEvent) => void
   onResetDockPosition: () => void
   onAppHoverPreview?: (entry: DockEntry | null, centerX: number, runningCount: number) => void
+  onRecentAppHoverPreview?: (app: RecentRunningApp | null, centerX: number) => void
   registerGroupCenter: (groupId: string, getCenterX: (() => number) | null) => void
 }
 
 interface SortableDockItemProps {
   entry: DockEntry
+  slotKey: string
   index: number
   restingCentersRef: React.MutableRefObject<number[]>
+  restingCentersMapRef: React.MutableRefObject<Map<string, { index: number; centerX: number }>>
   mouseX: MotionValue<number>
   baseSize: number
   waveIntensity: number
@@ -127,7 +140,7 @@ interface SortableDockItemProps {
   isShelf: boolean
   isActive: boolean
   isLight: boolean
-  onHoverChange: (entry: DockEntry | null, index: number) => void
+  onHoverChange: (entry: DockEntry | null, slotKey: string) => void
   onClick: (
     entry: DockEntry,
     restingCenterX: number,
@@ -136,14 +149,16 @@ interface SortableDockItemProps {
   onContextMenu: (e: React.MouseEvent, entry: DockEntry) => void
   onDropFiles: (files: FileList, targetGroupId: string | null) => void
   onDropFilesOnApp: (files: FileList, appEntry: DockEntry) => void
-  registerSlotEl: (index: number, el: HTMLDivElement | null) => void
+  registerSlotEl: (slotKey: string, el: HTMLDivElement | null, prevEl?: HTMLDivElement | null) => void
 }
 
 const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
   ({
     entry,
+    slotKey,
     index,
     restingCentersRef,
+    restingCentersMapRef,
     mouseX,
     baseSize,
     waveIntensity,
@@ -174,6 +189,8 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     const [hovered, setHovered] = useState(false)
     const [dragOverKind, setDragOverKind] = useState<'none' | 'group' | 'app'>('none')
     const [jellySettled, setJellySettled] = useState(false)
+    const [searchClickFlash, setSearchClickFlash] = useState(false)
+    const searchFlashTimerRef = useRef<number | null>(null)
 
     const feel = getMotionFeel(motionFeel)
 
@@ -192,6 +209,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     useEffect(() => {
       return () => {
         clickAnimRef.current?.stop()
+        if (searchFlashTimerRef.current) window.clearTimeout(searchFlashTimerRef.current)
       }
     }, [])
 
@@ -202,21 +220,27 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     // 100% Pure-GPU 240fps RuanMei Fluid Gaussian Wave:
     // ZERO getBoundingClientRect() on mousemove + ZERO layout reflow!
     const isWave = hoverEffect === 'macos-wave'
+    const waveStateRef = useRef({ slotKey, index, isWave, isDragging, isSortingDock, maxScale, maxLift, waveSigma, baseSize })
+    waveStateRef.current = { slotKey, index, isWave, isDragging, isSortingDock, maxScale, maxLift, waveSigma, baseSize }
 
     const rawScale = useTransform(mouseX, (mx) => {
-      if (!isWave || isDragging || isSortingDock || !Number.isFinite(mx)) return 1
-      const c = restingCentersRef.current[index]
+      const s = waveStateRef.current
+      if (!s.isWave || s.isDragging || s.isSortingDock || !Number.isFinite(mx)) return 1
+      const info = restingCentersMapRef.current.get(s.slotKey)
+      const c = info?.centerX ?? restingCentersRef.current[s.index]
       if (c === undefined) return 1
-      const w = gaussianWaveWeight(mx - c, waveSigma)
-      return 1 + (maxScale - 1) * w
+      const w = gaussianWaveWeight(mx - c, s.waveSigma)
+      return 1 + (s.maxScale - 1) * w
     })
     const waveScale = useSpring(rawScale, feel.dockSpring)
 
     const rawLiftY = useTransform(mouseX, (mx) => {
-      if (!isWave || isDragging || isSortingDock || !Number.isFinite(mx)) return 0
-      const c = restingCentersRef.current[index]
+      const s = waveStateRef.current
+      if (!s.isWave || s.isDragging || s.isSortingDock || !Number.isFinite(mx)) return 0
+      const info = restingCentersMapRef.current.get(s.slotKey)
+      const c = info?.centerX ?? restingCentersRef.current[s.index]
       if (c === undefined) return 0
-      return -maxLift * gaussianWaveWeight(mx - c, waveSigma)
+      return -s.maxLift * gaussianWaveWeight(mx - c, s.waveSigma)
     })
     const waveLiftY = useSpring(rawLiftY, {
       ...feel.dockSpring,
@@ -227,18 +251,21 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     // Exact zero-collision horizontal neighbor parting:
     // icons part cleanly like beads on a liquid wave without crowding or clipping!
     const rawPushX = useTransform(mouseX, (mx) => {
-      if (!isWave || isDragging || isSortingDock || !Number.isFinite(mx)) return 0
+      const s = waveStateRef.current
+      if (!s.isWave || s.isDragging || s.isSortingDock || !Number.isFinite(mx)) return 0
       const centers = restingCentersRef.current
-      if (centers.length <= 1 || centers[index] === undefined) return 0
+      const info = restingCentersMapRef.current.get(s.slotKey)
+      const selfIdx = info?.index ?? s.index
+      if (centers.length <= 1 || centers[selfIdx] === undefined) return 0
 
-      const extraUnit = baseSize * (maxScale - 1)
+      const extraUnit = s.baseSize * (s.maxScale - 1)
       let leftSum = 0
       let rightSum = 0
       for (let j = 0; j < centers.length; j++) {
-        if (j === index) continue
-        const w = gaussianWaveWeight(mx - centers[j], waveSigma)
+        if (j === selfIdx || centers[j] === undefined) continue
+        const w = gaussianWaveWeight(mx - centers[j], s.waveSigma)
         if (w <= 0) continue
-        if (j < index) leftSum += extraUnit * w
+        if (j < selfIdx) leftSum += extraUnit * w
         else rightSum += extraUnit * w
       }
       return (leftSum - rightSum) * 0.52
@@ -263,10 +290,14 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       [isShelf ? 0.52 : 0.36, isShelf ? 0.16 : 0.12]
     )
 
-    const setSlotMergedRef = (el: HTMLDivElement | null) => {
-      slotRef.current = el
-      registerSlotEl(index, el)
-    }
+    const setSlotMergedRef = useCallback(
+      (el: HTMLDivElement | null) => {
+        const prev = slotRef.current
+        slotRef.current = el
+        registerSlotEl(slotKey, el, prev)
+      },
+      [registerSlotEl, slotKey]
+    )
 
     const triggerWin11TaskbarNudge = (direction: 'up' | 'down') => {
       clickAnimRef.current?.stop()
@@ -285,12 +316,21 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
     const handleClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation()
       const restingX =
+        restingCentersMapRef.current.get(slotKey)?.centerX ??
         restingCentersRef.current[index] ??
         (slotRef.current
           ? slotRef.current.getBoundingClientRect().left + slotRef.current.offsetWidth / 2
           : window.innerWidth / 2)
-      if (entry.type === 'app') {
+      if (entry.type === 'app' || (entry.type === 'search' && Boolean(entry.path))) {
         setJellySettled(true)
+        if (entry.type === 'search') {
+          setSearchClickFlash(true)
+          if (searchFlashTimerRef.current) window.clearTimeout(searchFlashTimerRef.current)
+          searchFlashTimerRef.current = window.setTimeout(() => {
+            searchFlashTimerRef.current = null
+            setSearchClickFlash(false)
+          }, 650)
+        }
         const action = await onClick(entry, restingX, e.shiftKey)
         if (action === 'minimized') {
           triggerWin11TaskbarNudge('down')
@@ -302,9 +342,21 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       onClick(entry, restingX, e.shiftKey)
     }
 
-    const handleMouseEnter = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const handleSlotMouseEnter = () => {
       setHovered(true)
-      onHoverChange(entry, index)
+      onHoverChange(entry, slotKey)
+    }
+
+    const handleSlotMouseLeave = () => {
+      setHovered(false)
+      setJellySettled(false)
+      onHoverChange(null, slotKey)
+      cachedTiltRectRef.current = null
+      rawTiltX.set(0)
+      rawTiltY.set(0)
+    }
+
+    const handleButtonMouseEnter = (e: React.MouseEvent<HTMLButtonElement>) => {
       if (hoverEffect === 'tilt-3d') {
         const r = e.currentTarget.getBoundingClientRect()
         cachedTiltRectRef.current = { left: r.left, top: r.top, width: r.width, height: r.height }
@@ -319,15 +371,6 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       const ny = ((e.clientY - r.top) / r.height - 0.5) * 2
       rawTiltX.set(-ny * 18)
       rawTiltY.set(nx * 18)
-    }
-
-    const handleMouseLeave = () => {
-      setHovered(false)
-      setJellySettled(false)
-      onHoverChange(null, index)
-      cachedTiltRectRef.current = null
-      rawTiltX.set(0)
-      rawTiltY.set(0)
     }
 
     const handleDragOver = (e: React.DragEvent) => {
@@ -425,6 +468,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
         )
       }
       if (entry.type === 'search') {
+        const searchLit = isActive || searchClickFlash
         const gradId = `dock-search-grad-${entry.id}`
         return (
           <svg
@@ -434,9 +478,9 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
           >
             <defs>
               <linearGradient id={gradId} x1="15%" y1="10%" x2="85%" y2="90%">
-                <stop offset="0%" stopColor={isActive ? '#7dd3fc' : '#fdba74'} />
-                <stop offset="48%" stopColor={isActive ? '#38bdf8' : '#f97316'} />
-                <stop offset="100%" stopColor={isActive ? '#2563eb' : '#c2410c'} />
+                <stop offset="0%" stopColor={searchLit ? '#7dd3fc' : '#fdba74'} />
+                <stop offset="48%" stopColor={searchLit ? '#38bdf8' : '#f97316'} />
+                <stop offset="100%" stopColor={searchLit ? '#2563eb' : '#c2410c'} />
               </linearGradient>
             </defs>
             <line
@@ -452,7 +496,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
               cx="27.5"
               cy="27.5"
               r="18"
-              fill={isActive ? 'rgba(56,189,248,0.14)' : 'rgba(251,146,60,0.08)'}
+              fill={searchLit ? 'rgba(56,189,248,0.14)' : 'rgba(251,146,60,0.08)'}
               stroke={`url(#${gradId})`}
               strokeWidth="6.8"
             />
@@ -537,6 +581,8 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
       <div
         ref={setSlotMergedRef}
         style={sortableStyle}
+        onMouseEnter={handleSlotMouseEnter}
+        onMouseLeave={handleSlotMouseLeave}
         className="relative flex flex-col items-center justify-end"
       >
         <motion.div
@@ -562,6 +608,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
           {/* Fixed-height, fixed-width slot: ZERO layout reflow on hover/wave! */}
           <div
             data-left-icon="1"
+            data-dock-icon="1"
             className="relative flex items-end justify-center"
             style={{ width: baseSize, height: baseSize }}
           >
@@ -576,9 +623,8 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
                 e.stopPropagation()
                 onContextMenu(e, entry)
               }}
-              onMouseEnter={handleMouseEnter}
+              onMouseEnter={handleButtonMouseEnter}
               onMouseMove={handleMouseMove}
-              onMouseLeave={handleMouseLeave}
               onDragOver={handleDragOver}
               onDragLeave={() => setDragOverKind('none')}
               onDrop={handleDrop}
@@ -699,7 +745,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
                       y1="41"
                       x2="56"
                       y2="56"
-                      stroke={isActive ? '#38bdf8' : '#f97316'}
+                      stroke={isActive || searchClickFlash ? '#38bdf8' : '#f97316'}
                       strokeWidth="8.2"
                       strokeLinecap="round"
                     />
@@ -708,7 +754,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
                       cy="27.5"
                       r="18"
                       fill="none"
-                      stroke={isActive ? '#38bdf8' : '#f97316'}
+                      stroke={isActive || searchClickFlash ? '#38bdf8' : '#f97316'}
                       strokeWidth="6.8"
                     />
                   </svg>
@@ -762,6 +808,518 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
   }
 )
 
+interface RecentDockItemProps {
+  app: RecentRunningApp
+  slotKey: string
+  index: number
+  restingCentersRef: React.MutableRefObject<number[]>
+  restingCentersMapRef: React.MutableRefObject<Map<string, { index: number; centerX: number }>>
+  mouseX: MotionValue<number>
+  baseSize: number
+  waveIntensity: number
+  hoverEffect: HoverEffect
+  motionFeel: MotionFeel
+  showReflection: boolean
+  isSortingDock: boolean
+  isShelf: boolean
+  isLight: boolean
+  onHoverChange: (app: RecentRunningApp | null, slotKey: string) => void
+  onClick: (
+    app: RecentRunningApp,
+    restingCenterX: number,
+    shiftKey: boolean
+  ) => Promise<'activated' | 'minimized' | 'launched' | void> | void
+  onContextMenu: (e: React.MouseEvent, app: RecentRunningApp) => void
+  registerSlotEl: (slotKey: string, el: HTMLDivElement | null, prevEl?: HTMLDivElement | null) => void
+  onLayoutSettled: () => void
+}
+
+const RecentDockItem: React.FC<RecentDockItemProps> = React.memo(
+  ({
+    app,
+    slotKey,
+    index,
+    restingCentersRef,
+    restingCentersMapRef,
+    mouseX,
+    baseSize,
+    waveIntensity,
+    hoverEffect,
+    motionFeel,
+    showReflection,
+    isSortingDock,
+    isShelf,
+    isLight,
+    onHoverChange,
+    onClick,
+    onContextMenu,
+    registerSlotEl,
+    onLayoutSettled,
+  }) => {
+    const slotRef = useRef<HTMLDivElement | null>(null)
+    const cachedTiltRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
+      null
+    )
+    const clickBounceY = useMotionValue(0)
+    const clickAnimRef = useRef<{ stop: () => void } | null>(null)
+
+    const [hovered, setHovered] = useState(false)
+    const [jellySettled, setJellySettled] = useState(false)
+
+    const feel = getMotionFeel(motionFeel)
+    const intensity = Math.max(0.4, Math.min(1.6, waveIntensity / 100))
+    const maxScale = 1 + 0.62 * intensity
+    const maxLift = 18 * intensity
+    const waveSigma = Math.max(62, baseSize * 1.48)
+    const isWave = hoverEffect === 'macos-wave'
+
+    const waveStateRef = useRef({ slotKey, index, isWave, isSortingDock, maxScale, maxLift, waveSigma, baseSize })
+    waveStateRef.current = { slotKey, index, isWave, isSortingDock, maxScale, maxLift, waveSigma, baseSize }
+
+    const rawTiltX = useMotionValue(0)
+    const rawTiltY = useMotionValue(0)
+    const tiltX = useSpring(rawTiltX, { stiffness: 320, damping: 22, restDelta: 0.05, restSpeed: 0.1 })
+    const tiltY = useSpring(rawTiltY, { stiffness: 320, damping: 22, restDelta: 0.05, restSpeed: 0.1 })
+
+    useEffect(() => {
+      return () => {
+        clickAnimRef.current?.stop()
+      }
+    }, [])
+
+    const rawScale = useTransform(mouseX, (mx) => {
+      const s = waveStateRef.current
+      if (!s.isWave || s.isSortingDock || !Number.isFinite(mx)) return 1
+      const info = restingCentersMapRef.current.get(s.slotKey)
+      const c = info?.centerX ?? restingCentersRef.current[s.index]
+      if (c === undefined) return 1
+      return 1 + (s.maxScale - 1) * gaussianWaveWeight(mx - c, s.waveSigma)
+    })
+    const waveScale = useSpring(rawScale, feel.dockSpring)
+
+    const rawLiftY = useTransform(mouseX, (mx) => {
+      const s = waveStateRef.current
+      if (!s.isWave || s.isSortingDock || !Number.isFinite(mx)) return 0
+      const info = restingCentersMapRef.current.get(s.slotKey)
+      const c = info?.centerX ?? restingCentersRef.current[s.index]
+      if (c === undefined) return 0
+      return -s.maxLift * gaussianWaveWeight(mx - c, s.waveSigma)
+    })
+    const waveLiftY = useSpring(rawLiftY, {
+      ...feel.dockSpring,
+      restDelta: 0.15,
+      restSpeed: 0.4,
+    })
+
+    const rawPushX = useTransform(mouseX, (mx) => {
+      const s = waveStateRef.current
+      if (!s.isWave || s.isSortingDock || !Number.isFinite(mx)) return 0
+      const centers = restingCentersRef.current
+      const info = restingCentersMapRef.current.get(s.slotKey)
+      const selfIdx = info?.index ?? s.index
+      if (centers.length <= 1 || centers[selfIdx] === undefined) return 0
+      const extraUnit = s.baseSize * (s.maxScale - 1)
+      let leftSum = 0
+      let rightSum = 0
+      for (let j = 0; j < centers.length; j++) {
+        if (j === selfIdx || centers[j] === undefined) continue
+        const w = gaussianWaveWeight(mx - centers[j], s.waveSigma)
+        if (w <= 0) continue
+        if (j < selfIdx) leftSum += extraUnit * w
+        else rightSum += extraUnit * w
+      }
+      return (leftSum - rightSum) * 0.52
+    })
+    const wavePushX = useSpring(rawPushX, {
+      ...feel.dockSpring,
+      restDelta: 0.15,
+      restSpeed: 0.4,
+    })
+
+    const shadowScaleX = useTransform(waveLiftY, [0, -maxLift], [1, 1.42])
+    const shadowOpacity = useTransform(
+      waveLiftY,
+      [0, -maxLift],
+      [isLight ? 0.28 : 0.62, isLight ? 0.08 : 0.14]
+    )
+    const reflectionShiftY = useTransform(waveLiftY, [0, -maxLift], [0, Math.round(maxLift * 0.34)])
+    const reflectionOpacity = useTransform(
+      waveLiftY,
+      [0, -maxLift],
+      [isShelf ? 0.52 : 0.36, isShelf ? 0.16 : 0.12]
+    )
+
+    const setSlotMergedRef = useCallback(
+      (el: HTMLDivElement | null) => {
+        const prev = slotRef.current
+        slotRef.current = el
+        registerSlotEl(slotKey, el, prev)
+      },
+      [registerSlotEl, slotKey]
+    )
+
+    const triggerWin11TaskbarNudge = (direction: 'up' | 'down') => {
+      clickAnimRef.current?.stop()
+      clickBounceY.set(0)
+      const peakY = direction === 'up' ? -9.5 : 6.5
+      clickAnimRef.current = animate(clickBounceY, [0, peakY, 0], {
+        duration: direction === 'up' ? 0.27 : 0.24,
+        times: [0, 0.4, 1],
+        ease: [
+          [0.22, 1, 0.36, 1],
+          [0.4, 0, 0.2, 1],
+        ],
+      })
+    }
+
+    const handleClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation()
+      setJellySettled(true)
+      const restingX =
+        restingCentersMapRef.current.get(slotKey)?.centerX ??
+        restingCentersRef.current[index] ??
+        (slotRef.current
+          ? slotRef.current.getBoundingClientRect().left + slotRef.current.offsetWidth / 2
+          : window.innerWidth / 2)
+      const action = await onClick(app, restingX, e.shiftKey)
+      if (action === 'minimized') {
+        triggerWin11TaskbarNudge('down')
+      } else if (action === 'activated' || action === 'launched') {
+        triggerWin11TaskbarNudge('up')
+      }
+    }
+
+    const handleSlotMouseEnter = () => {
+      setHovered(true)
+      onHoverChange(app, slotKey)
+    }
+
+    const handleSlotMouseLeave = () => {
+      setHovered(false)
+      setJellySettled(false)
+      onHoverChange(null, slotKey)
+      cachedTiltRectRef.current = null
+      rawTiltX.set(0)
+      rawTiltY.set(0)
+    }
+
+    const handleButtonMouseEnter = (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (hoverEffect === 'tilt-3d') {
+        const r = e.currentTarget.getBoundingClientRect()
+        cachedTiltRectRef.current = { left: r.left, top: r.top, width: r.width, height: r.height }
+      }
+    }
+
+    const handleMouseMove = (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (hoverEffect !== 'tilt-3d') return
+      const r = cachedTiltRectRef.current
+      if (!r || r.width <= 0 || r.height <= 0) return
+      const nx = ((e.clientX - r.left) / r.width - 0.5) * 2
+      const ny = ((e.clientY - r.top) / r.height - 0.5) * 2
+      rawTiltX.set(-ny * 18)
+      rawTiltY.set(nx * 18)
+    }
+
+    const getHoverTarget = () => {
+      if (!hovered || isSortingDock) {
+        return { y: 0, scaleX: 1, scaleY: 1 }
+      }
+      switch (hoverEffect) {
+        case 'jelly-bounce':
+          return jellySettled
+            ? { y: -12, scaleX: 1.09, scaleY: 1.09 }
+            : {
+                y: -12,
+                scaleX: [null, 1.18, 0.93, 1.09],
+                scaleY: [null, 0.86, 1.17, 1.09],
+              }
+        case 'float-glow':
+          return { y: -10, scaleX: 1.1, scaleY: 1.1 }
+        case 'tilt-3d':
+          return { y: -8, scaleX: 1.15, scaleY: 1.15 }
+        case 'minimal-scale':
+          return { y: -4, scaleX: 1.12, scaleY: 1.12 }
+        default:
+          return { y: 0, scaleX: 1, scaleY: 1 }
+      }
+    }
+
+    return (
+      <motion.div
+        ref={setSlotMergedRef}
+        initial={{ opacity: 0, width: 0 }}
+        animate={{ opacity: 1, width: baseSize }}
+        exit={{ opacity: 0, width: 0 }}
+        transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.72 }}
+        onAnimationComplete={onLayoutSettled}
+        onMouseEnter={handleSlotMouseEnter}
+        onMouseLeave={handleSlotMouseLeave}
+        style={{
+          zIndex: hovered ? 25 : 1,
+          perspective: hoverEffect === 'tilt-3d' ? 420 : undefined,
+        }}
+        className="relative flex flex-col items-center justify-end shrink-0"
+      >
+        <motion.div
+          style={isWave ? { x: wavePushX, willChange: 'transform' } : undefined}
+          className="relative flex flex-col items-center justify-end"
+        >
+          <AnimatePresence>
+            {hoverEffect === 'float-glow' && hovered && !isSortingDock && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.6 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.7 }}
+                transition={{ duration: 0.16 }}
+                className="pointer-events-none absolute bottom-1.5 w-11 h-4 rounded-full blur-md"
+                style={{
+                  background: isLight ? 'rgba(56, 189, 248, 0.48)' : 'rgba(125, 211, 252, 0.45)',
+                }}
+              />
+            )}
+          </AnimatePresence>
+
+          <div
+            data-dock-icon="1"
+            className="relative flex items-end justify-center"
+            style={{ width: baseSize, height: baseSize }}
+          >
+            <motion.button
+              type="button"
+              onClick={handleClick}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                onContextMenu(e, app)
+              }}
+              onMouseEnter={handleButtonMouseEnter}
+              onMouseMove={handleMouseMove}
+              style={
+                isWave
+                  ? {
+                      width: baseSize,
+                      height: baseSize,
+                      scale: waveScale,
+                      y: waveLiftY,
+                      transformOrigin: 'bottom center',
+                      willChange: 'transform',
+                    }
+                  : hoverEffect === 'tilt-3d'
+                    ? {
+                        width: baseSize,
+                        height: baseSize,
+                        rotateX: tiltX,
+                        rotateY: tiltY,
+                        transformOrigin: 'bottom center',
+                        willChange: 'transform',
+                      }
+                    : {
+                        width: baseSize,
+                        height: baseSize,
+                        transformOrigin: 'bottom center',
+                        willChange: 'transform',
+                      }
+              }
+              animate={isWave ? { scaleX: 1, scaleY: 1 } : getHoverTarget()}
+              whileTap={{ scaleX: 0.92, scaleY: 0.92, transition: { duration: 0.07, ease: 'easeOut' } }}
+              transition={
+                hoverEffect === 'jelly-bounce' && hovered
+                  ? {
+                      y: { type: 'spring', ...feel.spring },
+                      scaleX: { duration: 0.4, times: [0, 0.32, 0.66, 1], ease: 'easeInOut' },
+                      scaleY: { duration: 0.4, times: [0, 0.32, 0.66, 1], ease: 'easeInOut' },
+                    }
+                  : { type: 'spring', ...feel.spring }
+              }
+              className="relative flex items-center justify-center rounded-[26%] cursor-pointer focus:outline-none"
+            >
+              <motion.div
+                className="w-full h-full flex items-center justify-center"
+                style={{ y: clickBounceY, willChange: 'transform' }}
+              >
+                {app.iconUrl ? (
+                  <img
+                    src={app.iconUrl}
+                    alt={app.name}
+                    draggable={false}
+                    className="w-[90%] h-[90%] object-contain drop-shadow-[0_4px_8px_rgba(0,0,0,0.38)]"
+                  />
+                ) : (
+                  <div
+                    className={`w-[86%] h-[86%] rounded-[24%] border flex items-center justify-center ${
+                      isLight
+                        ? 'bg-slate-900/8 border-slate-900/15 text-slate-700'
+                        : 'bg-white/16 border-white/25 text-white/90'
+                    }`}
+                  >
+                    <AppWindow className="w-[52%] h-[52%]" />
+                  </div>
+                )}
+              </motion.div>
+            </motion.button>
+          </div>
+
+          {isShelf && (
+            <motion.div
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-[14px] rounded-full blur-[2.5px]"
+              style={{
+                width: Math.round(baseSize * 0.72),
+                height: 4,
+                scaleX: isWave ? shadowScaleX : hovered ? 1.25 : 1,
+                opacity: isWave ? shadowOpacity : hovered ? 0.16 : isLight ? 0.28 : 0.6,
+                background: isLight ? 'rgba(15,23,42,0.58)' : 'rgba(0,0,0,0.9)',
+                willChange: 'transform, opacity',
+              }}
+            />
+          )}
+
+          {showReflection && (
+            <motion.div
+              aria-hidden="true"
+              className={`pointer-events-none relative -mt-[1px] overflow-hidden ${
+                isShelf ? 'h-[12px]' : 'h-[8px]'
+              }`}
+              style={{
+                width: Math.round(baseSize * 0.84),
+                y: isWave ? reflectionShiftY : 0,
+                opacity: isWave
+                  ? reflectionOpacity
+                  : hovered
+                    ? isShelf
+                      ? 0.2
+                      : 0.16
+                    : isShelf
+                      ? 0.5
+                      : 0.36,
+                maskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.84) 0%, transparent 100%)',
+                WebkitMaskImage: 'linear-gradient(to bottom, rgba(0,0,0,0.84) 0%, transparent 100%)',
+                contain: 'strict',
+                willChange: 'transform, opacity',
+              }}
+            >
+              <div
+                className="w-full flex items-end justify-center"
+                style={{
+                  height: Math.round(baseSize * 0.72),
+                  transform: 'scaleY(-1) translateZ(0)',
+                  filter: 'blur(1.2px)',
+                }}
+              >
+                {app.iconUrl ? (
+                  <img src={app.iconUrl} alt="" draggable={false} className="w-full h-full object-contain" />
+                ) : (
+                  <div
+                    className="w-[78%] h-[68%] rounded-[22%]"
+                    style={{
+                      background: isLight ? 'rgba(100, 116, 139, 0.45)' : 'rgba(255, 255, 255, 0.45)',
+                    }}
+                  />
+                )}
+              </div>
+            </motion.div>
+          )}
+
+          {/* Running / foreground luminous indicator pill */}
+          <div className="h-[5px] mt-[1px] flex items-center justify-center gap-0.5">
+            <motion.div
+              initial={{ scale: 0, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ type: 'spring', stiffness: 460, damping: 24 }}
+              className={`h-[4px] rounded-full transition-all duration-150 ${
+                app.hasForeground
+                  ? app.windowCount > 1
+                    ? 'w-[16px]'
+                    : 'w-[12px]'
+                  : app.windowCount > 1
+                    ? 'w-[10px]'
+                    : 'w-[4.5px]'
+              } ${
+                app.hasForeground
+                  ? isLight
+                    ? 'bg-sky-500 shadow-[0_0_8px_rgba(14,165,233,0.85)]'
+                    : 'bg-white shadow-[0_0_10px_rgba(255,255,255,0.92)]'
+                  : isLight
+                    ? 'bg-sky-500/85 shadow-[0_0_6px_rgba(14,165,233,0.7)]'
+                    : 'bg-sky-300 shadow-[0_0_8px_rgba(125,211,252,0.9)]'
+              }`}
+            />
+          </div>
+        </motion.div>
+      </motion.div>
+    )
+  }
+)
+
+interface DockTooltipHandle {
+  setTooltip: (next: { label: string; count?: number } | null) => void
+}
+
+interface DockTooltipProps {
+  visible: boolean
+  topOffset: number
+  smoothX: MotionValue<number>
+  isLight: boolean
+  motionFeel: MotionFeel
+}
+
+/** Isolated tooltip overlay so hovering across Dock icons triggers ZERO DockBar rerenders. */
+const DockTooltip = React.memo(
+  forwardRef<DockTooltipHandle, DockTooltipProps>(
+    ({ visible, topOffset, smoothX, isLight, motionFeel }, ref) => {
+      const [tooltip, setTooltip] = useState<{ label: string; count?: number } | null>(null)
+      const feel = getMotionFeel(motionFeel)
+
+      useImperativeHandle(
+        ref,
+        () => ({
+          setTooltip: (next) => {
+            setTooltip((prev) => {
+              if (prev === next) return prev
+              if (prev && next && prev.label === next.label && prev.count === next.count) return prev
+              return next
+            })
+          },
+        }),
+        []
+      )
+
+      return (
+        <AnimatePresence>
+          {visible && tooltip && (
+            <motion.div
+              initial={{ opacity: 0, y: 6, scale: 0.92 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 4, scale: 0.94, transition: feel.fastExit }}
+              transition={{ type: 'spring', ...feel.pointerSpring }}
+              style={{
+                left: 0,
+                top: topOffset,
+                x: smoothX,
+                willChange: 'transform, opacity',
+              }}
+              className="pointer-events-none absolute z-30 -translate-x-1/2"
+            >
+              <div
+                className={`whitespace-nowrap rounded-full px-2.5 py-1 text-[11.5px] font-medium tracking-wide shadow-lg border ${
+                  isLight
+                    ? 'bg-white/94 text-slate-800 border-white/95'
+                    : 'bg-slate-900/92 text-white/95 border-white/20'
+                }`}
+              >
+                {tooltip.label}
+                {tooltip.count !== undefined && (
+                  <span className="ml-1 opacity-60">({tooltip.count})</span>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      )
+    }
+  )
+)
+
 export const DockBar: React.FC<DockBarProps> = React.memo(
   ({
     items,
@@ -805,12 +1363,17 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     showTooltips,
     showRunningIndicators,
     runningApps,
+    recentApps,
+    hiddenRecentCount = 0,
     layoutKey,
     paused = false,
     onBoundsChange,
     dockRef,
     onItemClick,
     onItemContextMenu,
+    onRecentAppClick,
+    onRecentAppContextMenu,
+    onDividerContextMenu,
     onDockContextMenu,
     onReorder,
     onDropFiles,
@@ -818,19 +1381,20 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     onStartDockDrag,
     onResetDockPosition,
     onAppHoverPreview,
+    onRecentAppHoverPreview,
     registerGroupCenter,
   }) => {
     const mouseX = useMotionValue(Infinity)
     const [dragFileOverDock, setDragFileOverDock] = useState(false)
     const [isSortingDock, setIsSortingDock] = useState(false)
-    const [hoveredTooltip, setHoveredTooltip] = useState<{ label: string; count?: number } | null>(
-      null
-    )
+    const tooltipRef = useRef<DockTooltipHandle | null>(null)
 
-    const slotElsRef = useRef<(HTMLDivElement | null)[]>([])
+    const slotElsMapRef = useRef<Map<string, HTMLDivElement>>(new Map())
     const iconsZoneRef = useRef<HTMLDivElement | null>(null)
     const iconsZoneBoundsRef = useRef<{ left: number; right: number }>({ left: 0, right: 0 })
     const restingCentersRef = useRef<number[]>([])
+    const restingCentersMapRef = useRef<Map<string, { index: number; centerX: number }>>(new Map())
+    const centersDirtyRef = useRef<boolean>(true)
     const dockLeftRef = useRef<number>(0)
     const dockWidthRef = useRef<number>(360)
     const tooltipVisibleRef = useRef(false)
@@ -840,14 +1404,15 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     const resetWaveAndHover = useCallback(() => {
       mouseX.set(Infinity)
       onAppHoverPreview?.(null, 0, 0)
+      onRecentAppHoverPreview?.(null, 0)
       if (tablePoolRef.current) tablePoolRef.current.style.opacity = '0'
       if (hideTooltipTimerRef.current) {
         window.clearTimeout(hideTooltipTimerRef.current)
         hideTooltipTimerRef.current = null
       }
       tooltipVisibleRef.current = false
-      setHoveredTooltip(null)
-    }, [mouseX, onAppHoverPreview])
+      tooltipRef.current?.setTooltip(null)
+    }, [mouseX, onAppHoverPreview, onRecentAppHoverPreview])
 
     useEffect(() => {
       const offLeft = hostBridge.on('pointerLeftDock', () => {
@@ -885,6 +1450,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
       const extraUnit = baseIconSize * (maxScale - 1)
       let totalExtra = 0
       for (let j = 0; j < centers.length; j++) {
+        if (centers[j] === undefined) continue
         totalExtra += extraUnit * gaussianWaveWeight(mx - centers[j], waveSigma)
       }
       const baseW = Math.max(220, dockWidthRef.current)
@@ -912,38 +1478,88 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         dockLeftRef.current = dr.left
         dockWidthRef.current = dr.width
       }
+      const orderedKeys: string[] = [
+        ...items.map((i) => i.id),
+        ...recentApps.map((a) => `recent:${a.appKey}`),
+      ]
       const next: number[] = []
+      const nextMap = new Map<string, { index: number; centerX: number }>()
       let minLeft = Infinity
       let maxRight = -Infinity
-      for (let i = 0; i < items.length; i++) {
-        const el = slotElsRef.current[i]
+      let allMeasured = true
+
+      for (let i = 0; i < orderedKeys.length; i++) {
+        const key = orderedKeys[i]
+        const el = slotElsMapRef.current.get(key)
         if (el) {
           const r = el.getBoundingClientRect()
-          next[i] = r.left + r.width / 2
-          if (r.left < minLeft) minLeft = r.left
-          if (r.right > maxRight) maxRight = r.right
+          if (r.width >= 4) {
+            const centerX = r.left + r.width / 2
+            next[i] = centerX
+            nextMap.set(key, { index: i, centerX })
+            if (r.left < minLeft) minLeft = r.left
+            if (r.right > maxRight) maxRight = r.right
+            if (key.startsWith('recent:') && r.width < baseIconSize - 2) {
+              allMeasured = false
+            }
+          } else {
+            allMeasured = false
+          }
+        } else {
+          allMeasured = false
         }
       }
       restingCentersRef.current = next
+      restingCentersMapRef.current = nextMap
+      centersDirtyRef.current = !allMeasured
+
       if (Number.isFinite(minLeft) && Number.isFinite(maxRight) && maxRight > minLeft) {
         iconsZoneBoundsRef.current = { left: minLeft, right: maxRight }
       } else if (iconsZoneRef.current) {
         const zr = iconsZoneRef.current.getBoundingClientRect()
         iconsZoneBoundsRef.current = { left: zr.left, right: zr.right }
       }
-    }, [dockRef, items.length])
+    }, [dockRef, items, recentApps, baseIconSize])
+
+    const handleRecentLayoutSettled = useCallback(() => {
+      centersDirtyRef.current = true
+      measureRestingCenters()
+      onBoundsChange?.()
+    }, [measureRestingCenters, onBoundsChange])
 
     useLayoutEffect(() => {
+      centersDirtyRef.current = true
       measureRestingCenters()
       const raf = requestAnimationFrame(measureRestingCenters)
+      const settleTimer = window.setTimeout(() => {
+        measureRestingCenters()
+        onBoundsChange?.()
+      }, 260)
+      const dockEl = dockRef.current
+      const zoneEl = iconsZoneRef.current
+      let ro: ResizeObserver | null = null
+      if (dockEl || zoneEl) {
+        ro = new ResizeObserver(() => {
+          measureRestingCenters()
+          onBoundsChange?.()
+        })
+        if (dockEl) ro.observe(dockEl)
+        if (zoneEl) ro.observe(zoneEl)
+      }
       window.addEventListener('resize', measureRestingCenters)
       return () => {
         cancelAnimationFrame(raf)
+        window.clearTimeout(settleTimer)
+        ro?.disconnect()
         window.removeEventListener('resize', measureRestingCenters)
       }
     }, [
       measureRestingCenters,
+      dockRef,
+      onBoundsChange,
       items,
+      recentApps,
+      paused,
       baseIconSize,
       cornerStyle,
       dockStyle,
@@ -961,13 +1577,13 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     // Register resting center getter for every group & live local folder stack
     useEffect(() => {
       const groupIds: string[] = []
-      items.forEach((entry, idx) => {
+      items.forEach((entry) => {
         if (entry.type === 'group' || entry.type === 'folder') {
           groupIds.push(entry.id)
           registerGroupCenter(entry.id, () => {
-            const cached = restingCentersRef.current[idx]
+            const cached = restingCentersMapRef.current.get(entry.id)?.centerX
             if (typeof cached === 'number' && Number.isFinite(cached)) return cached
-            const el = slotElsRef.current[idx]
+            const el = slotElsMapRef.current.get(entry.id)
             if (el) {
               const r = el.getBoundingClientRect()
               return r.left + r.width / 2
@@ -981,12 +1597,25 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
       }
     }, [items, registerGroupCenter])
 
-    const registerSlotEl = useCallback((index: number, el: HTMLDivElement | null) => {
-      slotElsRef.current[index] = el
-    }, [])
+    const registerSlotEl = useCallback(
+      (slotKey: string, el: HTMLDivElement | null, prevEl?: HTMLDivElement | null) => {
+        if (el) {
+          slotElsMapRef.current.set(slotKey, el)
+          centersDirtyRef.current = true
+        } else {
+          // Only remove if this unmount belongs to the currently registered DOM node (prevents AnimatePresence exit wipe!)
+          const cur = slotElsMapRef.current.get(slotKey)
+          if (!prevEl || cur === prevEl) {
+            slotElsMapRef.current.delete(slotKey)
+            centersDirtyRef.current = true
+          }
+        }
+      },
+      []
+    )
 
     const handleHoverChange = useCallback(
-      (entry: DockEntry | null, idx: number) => {
+      (entry: DockEntry | null, slotKey: string) => {
         if (hideTooltipTimerRef.current) {
           window.clearTimeout(hideTooltipTimerRef.current)
           hideTooltipTimerRef.current = null
@@ -996,13 +1625,21 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
           onAppHoverPreview?.(null, 0, 0)
           hideTooltipTimerRef.current = window.setTimeout(() => {
             tooltipVisibleRef.current = false
-            setHoveredTooltip(null)
+            tooltipRef.current?.setTooltip(null)
             hideTooltipTimerRef.current = null
           }, 75)
           return
         }
 
-        const centerX = restingCentersRef.current[idx]
+        const cached = restingCentersMapRef.current.get(slotKey)?.centerX
+        const fallbackEl = slotElsMapRef.current.get(slotKey)
+        const centerX =
+          typeof cached === 'number' && Number.isFinite(cached)
+            ? cached
+            : fallbackEl
+              ? fallbackEl.getBoundingClientRect().left + fallbackEl.offsetWidth / 2
+              : undefined
+
         if (typeof centerX === 'number') {
           const relX = centerX - dockLeftRef.current
           if (!tooltipVisibleRef.current) rawTooltipX.jump(relX)
@@ -1015,7 +1652,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
           onAppHoverPreview?.(null, 0, 0)
         }
         tooltipVisibleRef.current = true
-        setHoveredTooltip({
+        tooltipRef.current?.setTooltip({
           label: entry.name,
           count:
             entry.type === 'group' && entry.children && entry.children.length > 0
@@ -1024,6 +1661,46 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         })
       },
       [rawTooltipX, runningApps, onAppHoverPreview]
+    )
+
+    const handleRecentHoverChange = useCallback(
+      (app: RecentRunningApp | null, slotKey: string) => {
+        if (hideTooltipTimerRef.current) {
+          window.clearTimeout(hideTooltipTimerRef.current)
+          hideTooltipTimerRef.current = null
+        }
+
+        if (!app) {
+          onRecentAppHoverPreview?.(null, 0)
+          hideTooltipTimerRef.current = window.setTimeout(() => {
+            tooltipVisibleRef.current = false
+            tooltipRef.current?.setTooltip(null)
+            hideTooltipTimerRef.current = null
+          }, 75)
+          return
+        }
+
+        const cached = restingCentersMapRef.current.get(slotKey)?.centerX
+        const fallbackEl = slotElsMapRef.current.get(slotKey)
+        const centerX =
+          typeof cached === 'number' && Number.isFinite(cached)
+            ? cached
+            : fallbackEl
+              ? fallbackEl.getBoundingClientRect().left + fallbackEl.offsetWidth / 2
+              : window.innerWidth / 2
+
+        const relX = centerX - dockLeftRef.current
+        if (!tooltipVisibleRef.current) rawTooltipX.jump(relX)
+        else rawTooltipX.set(relX)
+
+        onRecentAppHoverPreview?.(app, centerX)
+        tooltipVisibleRef.current = true
+        tooltipRef.current?.setTooltip({
+          label: app.name,
+          count: app.windowCount > 1 ? app.windowCount : undefined,
+        })
+      },
+      [rawTooltipX, onRecentAppHoverPreview]
     )
 
     const sensors = useSensors(
@@ -1041,8 +1718,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
       requestAnimationFrame(measureRestingCenters)
     }
 
-    const showSingleTooltip =
-      showTooltips && Boolean(hoveredTooltip) && !isSortingDock && !hasOpenOverlay
+    const showSingleTooltip = showTooltips && !isSortingDock && !hasOpenOverlay
     const tooltipTopOffset = isWave
       ? -(Math.round(baseIconSize * (maxScale - 1) + maxLift) + 28)
       : -(Math.round(baseIconSize * 0.16) + 34)
@@ -1066,7 +1742,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     const shelfTotalHeight = safeDepth + safeThickness
 
     const dockItemsContent = (
-      <>
+      <div ref={iconsZoneRef} className="flex items-end gap-2.5">
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
@@ -1077,25 +1753,28 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
               hideTooltipTimerRef.current = null
             }
             tooltipVisibleRef.current = false
-            setHoveredTooltip(null)
+            tooltipRef.current?.setTooltip(null)
             mouseX.set(Infinity)
           }}
           onDragCancel={() => setIsSortingDock(false)}
           onDragEnd={handleDragEnd}
         >
           <SortableContext items={items.map((i) => i.id)} strategy={horizontalListSortingStrategy}>
-            <div ref={iconsZoneRef} className="flex items-end gap-2.5">
+            <div className="flex items-end gap-2.5">
               {items.map((entry, idx) => {
                 const isActive =
                   ((entry.type === 'group' || entry.type === 'folder') && entry.id === activeGroupId) ||
-                  (entry.type === 'search' && searchOpen)
+                  (entry.type === 'search' &&
+                    (searchOpen || (Boolean(entry.path) && (runningApps[entry.id] ?? 0) > 0)))
 
                 return (
                   <SortableDockItem
                     key={entry.id}
                     entry={entry}
+                    slotKey={entry.id}
                     index={idx}
                     restingCentersRef={restingCentersRef}
+                    restingCentersMapRef={restingCentersMapRef}
                     mouseX={mouseX}
                     baseSize={baseIconSize}
                     waveIntensity={waveIntensity}
@@ -1121,7 +1800,79 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
             </div>
           </SortableContext>
         </DndContext>
-      </>
+
+        {/* Glass Vertical Divider + Right "最近打开" Running Windows Section */}
+        <AnimatePresence initial={false} onExitComplete={handleRecentLayoutSettled}>
+          {recentApps.length > 0 && (
+            <motion.div
+              key="recent-section-divider"
+              initial={{ opacity: 0, scaleY: 0.4, width: 0 }}
+              animate={{ opacity: 1, scaleY: 1, width: 14 }}
+              exit={{ opacity: 0, scaleY: 0.4, width: 0 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              onAnimationComplete={handleRecentLayoutSettled}
+              data-no-dock-drag
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                onDividerContextMenu?.(e)
+              }}
+              title={
+                hiddenRecentCount > 0
+                  ? `最近打开分隔线（已临时隐藏 ${hiddenRecentCount} 个程序，右键可恢复）`
+                  : '最近打开板块分隔线'
+              }
+              className="relative flex flex-col items-center justify-end shrink-0 group cursor-context-menu"
+            >
+              <div
+                style={{ width: 14, height: baseIconSize }}
+                className="flex items-center justify-center"
+              >
+                <div
+                  className={`w-[2px] h-[64%] rounded-full transition-all duration-150 ${
+                    isLight
+                      ? 'bg-slate-900/24 group-hover:bg-sky-500/80 group-hover:w-[2.5px]'
+                      : 'bg-white/30 group-hover:bg-sky-300/85 group-hover:w-[2.5px]'
+                  }`}
+                  style={{
+                    boxShadow: isLight
+                      ? '1px 0 0 rgba(255,255,255,0.7)'
+                      : '0 0 8px rgba(255,255,255,0.24)',
+                  }}
+                />
+              </div>
+              <div className={showReflection ? (isShelf ? 'h-[17px]' : 'h-[13px]') : 'h-[6px]'} />
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence initial={false} onExitComplete={handleRecentLayoutSettled}>
+          {recentApps.map((app, recentIdx) => (
+            <RecentDockItem
+              key={`recent-${app.appKey}`}
+              app={app}
+              slotKey={`recent:${app.appKey}`}
+              index={items.length + recentIdx}
+              restingCentersRef={restingCentersRef}
+              restingCentersMapRef={restingCentersMapRef}
+              mouseX={mouseX}
+              baseSize={baseIconSize}
+              waveIntensity={waveIntensity}
+              hoverEffect={hoverEffect}
+              motionFeel={motionFeel}
+              showReflection={showReflection}
+              isSortingDock={isSortingDock}
+              isShelf={isShelf}
+              isLight={isLight}
+              onHoverChange={handleRecentHoverChange}
+              onClick={onRecentAppClick}
+              onContextMenu={onRecentAppContextMenu}
+              registerSlotEl={registerSlotEl}
+              onLayoutSettled={handleRecentLayoutSettled}
+            />
+          ))}
+        </AnimatePresence>
+      </div>
     )
 
     const shelfFrontEdgeBackground =
@@ -1146,13 +1897,19 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     return (
       <div
         onMouseMove={(e) => {
+          if (
+            centersDirtyRef.current ||
+            restingCentersMapRef.current.size !== items.length + recentApps.length
+          ) {
+            measureRestingCenters()
+          }
           const target = e.target as HTMLElement | null
-          const onLeftIcon = Boolean(target?.closest('[data-left-icon="1"]'))
+          const onDockIcon = Boolean(target?.closest('[data-dock-icon="1"], [data-left-icon="1"]'))
           const { left: zoneLeft, right: zoneRight } = iconsZoneBoundsRef.current
           // Keep wave strictly inside the actual icon span (never stay magnified in outer shelf padding)
           const pad = 4
           const insideIconZone =
-            onLeftIcon ||
+            onDockIcon ||
             (zoneRight > zoneLeft && e.clientX >= zoneLeft - pad && e.clientX <= zoneRight + pad)
 
           if (insideIconZone) {
@@ -1214,37 +1971,15 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
           dockLocked ? '' : isDraggingDock ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
-        {/* Single-instance spring-gliding Tooltip */}
-        <AnimatePresence>
-          {showSingleTooltip && hoveredTooltip && (
-            <motion.div
-              initial={{ opacity: 0, y: 6, scale: 0.92 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 4, scale: 0.94, transition: feel.fastExit }}
-              transition={{ type: 'spring', ...feel.pointerSpring }}
-              style={{
-                left: 0,
-                top: tooltipTopOffset,
-                x: smoothTooltipX,
-                willChange: 'transform, opacity',
-              }}
-              className="pointer-events-none absolute z-30 -translate-x-1/2"
-            >
-              <div
-                className={`whitespace-nowrap rounded-full px-2.5 py-1 text-[11.5px] font-medium tracking-wide shadow-lg border ${
-                  isLight
-                    ? 'bg-white/94 text-slate-800 border-white/95'
-                    : 'bg-slate-900/92 text-white/95 border-white/20'
-                }`}
-              >
-                {hoveredTooltip.label}
-                {hoveredTooltip.count !== undefined && (
-                  <span className="ml-1 opacity-60">({hoveredTooltip.count})</span>
-                )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {/* Isolated Single-Instance Spring-Gliding Tooltip (0 DockBar rerenders on hover!) */}
+        <DockTooltip
+          ref={tooltipRef}
+          visible={showSingleTooltip}
+          topOffset={tooltipTopOffset}
+          smoothX={smoothTooltipX}
+          isLight={isLight}
+          motionFeel={motionFeel}
+        />
 
         {isShelf ? (
           /* === 3D Glass Tabletop Shelf Mode (fully customizable length, depth, thickness, tilt, material) === */

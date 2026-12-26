@@ -128,6 +128,12 @@ public class DockSettings
     [JsonPropertyName("showRunningIndicators")]
     public bool ShowRunningIndicators { get; set; } = true;
 
+    [JsonPropertyName("showRecentApps")]
+    public bool ShowRecentApps { get; set; } = true;
+
+    [JsonPropertyName("maxRecentApps")]
+    public int MaxRecentApps { get; set; } = 10;
+
     [JsonPropertyName("showRecycleBin")]
     public bool ShowRecycleBin { get; set; } = true;
 
@@ -362,6 +368,7 @@ public static class ConfigStore
         if (cfg.Settings.ShelfThickness < 0) cfg.Settings.ShelfThickness = 7;
         if (cfg.Settings.ShelfTilt < 24) cfg.Settings.ShelfTilt = 48;
         if (cfg.Settings.WaveIntensity < 40) cfg.Settings.WaveIntensity = 100;
+        if (cfg.Settings.MaxRecentApps < 4 || cfg.Settings.MaxRecentApps > 16) cfg.Settings.MaxRecentApps = 10;
     }
 
     private static bool UpgradeBrokenIconsIfNeeded(DockConfig cfg, string iconsDir)

@@ -16,8 +16,35 @@ public static class IconExtractor
     private const int SIIGBF_ICONONLY = 0x04;
     private const uint BI_RGB = 0;
     private const uint DIB_RGB_COLORS = 0;
+    private const uint WM_GETICON = 0x007F;
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+    private const int GCLP_HICON = -14;
+    private const int GCLP_HICONSM = -34;
 
     private static readonly ConcurrentDictionary<string, object> PathLocks = new();
+
+    private static readonly System.Collections.Generic.HashSet<string> WindowIconPriorityExes =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "applicationframehost.exe",
+            "java.exe",
+            "javaw.exe",
+            "python.exe",
+            "pythonw.exe",
+            "electron.exe",
+            "chrome_proxy.exe",
+            "msedge_proxy.exe"
+        };
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ICONINFO
+    {
+        public bool fIcon;
+        public int xHotspot;
+        public int yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SIZE
@@ -92,6 +119,183 @@ public static class IconExtractor
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DeleteObject(IntPtr hObject);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+    private static extern IntPtr SendMessageTimeout(
+        IntPtr hWnd,
+        uint Msg,
+        IntPtr wParam,
+        IntPtr lParam,
+        uint fuFlags,
+        uint uTimeout,
+        out IntPtr lpdwResult);
+
+    [DllImport("user32.dll", EntryPoint = "GetClassLongPtr")]
+    private static extern IntPtr GetClassLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetClassLong")]
+    private static extern uint GetClassLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+
+    private static IntPtr GetClassLongPtrSafe(IntPtr hWnd, int nIndex) =>
+        IntPtr.Size == 8 ? GetClassLongPtr64(hWnd, nIndex) : new IntPtr(GetClassLong32(hWnd, nIndex));
+
+    /// <summary>
+    /// Extracts a live window's own icon (WM_GETICON / GCLP_HICON) into PNG cache,
+    /// upgrading blurry &lt;48px legacy Win32 icons via high-DPI 256px Shell extraction when available.
+    /// </summary>
+    public static string? ExtractWindowIconToCache(
+        IntPtr hWnd,
+        string? exeFullPath,
+        string appKey,
+        string iconsDir,
+        int size = 256)
+    {
+        try
+        {
+            Directory.CreateDirectory(iconsDir);
+            string normalizedKey = (appKey ?? "").Trim().ToLowerInvariant();
+            bool preferRawWindowIcon =
+                string.IsNullOrWhiteSpace(exeFullPath) ||
+                WindowIconPriorityExes.Contains(normalizedKey);
+
+            IntPtr hIcon = TryGetWindowIconHandle(hWnd);
+            int iconWidth = hIcon != IntPtr.Zero ? GetIconPixelWidth(hIcon) : 0;
+
+            // Use the window's own HICON directly when it's high-res (>=48px) or for runtime/UWP hosts
+            if (hIcon != IntPtr.Zero && (iconWidth >= 48 || preferRawWindowIcon))
+            {
+                string? saved = SaveWindowHIconToCache(hIcon, normalizedKey, exeFullPath, iconsDir);
+                if (!string.IsNullOrWhiteSpace(saved)) return saved;
+            }
+
+            // For standard Win32 apps whose WM_GETICON is tiny (<48px) or absent, prefer crisp 256px exe icon
+            if (!string.IsNullOrWhiteSpace(exeFullPath) && File.Exists(exeFullPath))
+            {
+                string? fromExe = ExtractIconToCache(exeFullPath, iconsDir, size);
+                if (!string.IsNullOrWhiteSpace(fromExe)) return fromExe;
+            }
+
+            // Final fallback: save whatever HICON the window provided
+            if (hIcon != IntPtr.Zero)
+            {
+                return SaveWindowHIconToCache(hIcon, normalizedKey, exeFullPath, iconsDir);
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    private static IntPtr TryGetWindowIconHandle(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero) return IntPtr.Zero;
+        IntPtr hIcon = IntPtr.Zero;
+
+        if (SendMessageTimeout(hWnd, WM_GETICON, new IntPtr(1), IntPtr.Zero, SMTO_ABORTIFHUNG, 80, out hIcon) != IntPtr.Zero &&
+            hIcon != IntPtr.Zero)
+            return hIcon;
+
+        if (SendMessageTimeout(hWnd, WM_GETICON, new IntPtr(2), IntPtr.Zero, SMTO_ABORTIFHUNG, 80, out hIcon) != IntPtr.Zero &&
+            hIcon != IntPtr.Zero)
+            return hIcon;
+
+        hIcon = GetClassLongPtrSafe(hWnd, GCLP_HICON);
+        if (hIcon != IntPtr.Zero) return hIcon;
+
+        if (SendMessageTimeout(hWnd, WM_GETICON, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 80, out hIcon) != IntPtr.Zero &&
+            hIcon != IntPtr.Zero)
+            return hIcon;
+
+        return GetClassLongPtrSafe(hWnd, GCLP_HICONSM);
+    }
+
+    private static int GetIconPixelWidth(IntPtr hIcon)
+    {
+        try
+        {
+            if (!GetIconInfo(hIcon, out var info)) return 0;
+            try
+            {
+                if (info.hbmColor != IntPtr.Zero &&
+                    GetObject(info.hbmColor, Marshal.SizeOf<BITMAP>(), out var bm) != 0)
+                {
+                    return Math.Max(bm.bmWidth, bm.bmHeight);
+                }
+                if (info.hbmMask != IntPtr.Zero &&
+                    GetObject(info.hbmMask, Marshal.SizeOf<BITMAP>(), out var bmMask) != 0)
+                {
+                    return bmMask.bmWidth;
+                }
+            }
+            finally
+            {
+                if (info.hbmColor != IntPtr.Zero) DeleteObject(info.hbmColor);
+                if (info.hbmMask != IntPtr.Zero) DeleteObject(info.hbmMask);
+            }
+        }
+        catch { }
+        return 0;
+    }
+
+    private static string? SaveWindowHIconToCache(IntPtr hIcon, string normalizedKey, string? exeFullPath, string iconsDir)
+    {
+        string seed = $"win|{normalizedKey}|{(exeFullPath ?? "").Trim().ToLowerInvariant()}";
+        string hash = ComputeHash(seed);
+        var gate = PathLocks.GetOrAdd("win_" + hash, _ => new object());
+
+        lock (gate)
+        {
+            string fileName = $"win_{hash}_256.png";
+            string outputPath = Path.Combine(iconsDir, fileName);
+            if (File.Exists(outputPath) && new FileInfo(outputPath).Length > 0)
+            {
+                return $"https://glassdock.assets/icons/{fileName}";
+            }
+
+            string tempPath = outputPath + ".tmp";
+            try
+            {
+                Bitmap? bmp = null;
+                if (GetIconInfo(hIcon, out var info))
+                {
+                    try
+                    {
+                        if (info.hbmColor != IntPtr.Zero)
+                        {
+                            bmp = CreateTrueAlphaBitmapFromHBitmap(info.hbmColor, rejectOpaqueFallback: true);
+                        }
+                    }
+                    finally
+                    {
+                        if (info.hbmColor != IntPtr.Zero) DeleteObject(info.hbmColor);
+                        if (info.hbmMask != IntPtr.Zero) DeleteObject(info.hbmMask);
+                    }
+                }
+
+                if (bmp == null)
+                {
+                    using var ico = Icon.FromHandle(hIcon);
+                    bmp = ico.ToBitmap();
+                }
+
+                using (bmp)
+                {
+                    bmp.Save(tempPath, ImageFormat.Png);
+                }
+                File.Move(tempPath, outputPath, overwrite: true);
+                return $"https://glassdock.assets/icons/{fileName}";
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                return null;
+            }
+        }
+    }
 
     public static string? ExtractIconToCache(string filePath, string iconsDir, int size = 256, bool forceRefresh = false)
     {

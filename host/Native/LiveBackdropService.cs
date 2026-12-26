@@ -51,6 +51,8 @@ public sealed class LiveBackdropService : IDisposable
     private int _targetH;
     private volatile bool _regionDirty;
     private volatile bool _forceNextFrame;
+    private volatile bool _paused;
+    private readonly ManualResetEventSlim _resumeEvent = new(true);
     private bool _disposed;
 
     public bool IsRunning => _workerThread is { IsAlive: true };
@@ -115,6 +117,22 @@ public sealed class LiveBackdropService : IDisposable
     {
         _regionDirty = true;
         _forceNextFrame = true;
+    }
+
+    /// <summary>Pauses DXGI capture cleanly (0% CPU/GPU) while the Dock is hidden or avoided in fullscreen.</summary>
+    public void SetPaused(bool paused)
+    {
+        if (_disposed || _paused == paused) return;
+        _paused = paused;
+        if (paused)
+        {
+            _resumeEvent.Reset();
+        }
+        else
+        {
+            _forceNextFrame = true;
+            _resumeEvent.Set();
+        }
     }
 
     public void Stop()
@@ -184,6 +202,14 @@ public sealed class LiveBackdropService : IDisposable
 
             while (!ct.IsCancellationRequested)
             {
+                if (_paused)
+                {
+                    int signaled = WaitHandle.WaitAny(new[] { ct.WaitHandle, _resumeEvent.WaitHandle });
+                    if (signaled == 0 || ct.IsCancellationRequested) break;
+                    lastFrameHash = 0;
+                    _forceNextFrame = true;
+                }
+
                 if (_regionDirty)
                 {
                     _regionDirty = false;
@@ -198,7 +224,7 @@ public sealed class LiveBackdropService : IDisposable
                 }
 
                 CaptureResult result = screenCapture.CaptureScreen();
-                bool mustEmit = !hasFirstFrame || _forceNextFrame || (sw.ElapsedMilliseconds - lastEmitMs > 1200);
+                bool mustEmit = !hasFirstFrame || _forceNextFrame;
 
                 if (result == CaptureResult.NewFrame || (mustEmit && (result == CaptureResult.NoChange || result == CaptureResult.Timeout)))
                 {
@@ -284,6 +310,14 @@ public sealed class LiveBackdropService : IDisposable
 
         while (!ct.IsCancellationRequested)
         {
+            if (_paused)
+            {
+                int signaled = WaitHandle.WaitAny(new[] { ct.WaitHandle, _resumeEvent.WaitHandle });
+                if (signaled == 0 || ct.IsCancellationRequested) break;
+                lastHash = 0;
+                _forceNextFrame = true;
+            }
+
             int x = Volatile.Read(ref _targetX);
             int y = Volatile.Read(ref _targetY);
             int w = Volatile.Read(ref _targetW);
@@ -473,7 +507,10 @@ public sealed class LiveBackdropService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _paused = false;
+        try { _resumeEvent.Set(); } catch { }
         Stop();
+        try { _resumeEvent.Dispose(); } catch { }
         Volatile.Write(ref _latestPacket, null);
     }
 }
