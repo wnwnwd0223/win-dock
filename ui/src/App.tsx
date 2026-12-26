@@ -934,6 +934,30 @@ export default function App() {
     })
   }
 
+  const handleGroupSurfaceContextMenu = (e: React.MouseEvent, group: DockEntry) => {
+    const light = isLightNow()
+    if (group.type === 'folder') {
+      const nextSort = (group.folderSort ?? 'modified') === 'modified' ? 'name' : 'modified'
+      setContextMenu({
+        x: e.clientX, y: e.clientY,
+        items: [
+          { label: '在资源管理器中打开', icon: mIcon(ExternalLink, 'emerald', light), onClick: () => hostBridge.openLocation(group.path) },
+          { label: '刷新目录内容', icon: mIcon(RefreshCw, 'sky', light), onClick: () => refreshLiveFolder(group) },
+          { label: nextSort === 'name' ? '切换为按名称排序' : '切换为按最新修改排序', icon: mIcon(SlidersHorizontal, 'amber', light), onClick: () => { patchEntry(group.id, { folderSort: nextSort }); refreshLiveFolder({ ...group, folderSort: nextSort }, nextSort) } },
+        ],
+      })
+      return
+    }
+    setContextMenu({
+      x: e.clientX, y: e.clientY,
+      items: [
+        { label: '添加程序 / 文件', icon: mIcon(FilePlus2, 'sky', light), onClick: async () => appendItemsToTarget(group.id, (await hostBridge.pickFiles()).items) },
+        { label: '添加文件夹', icon: mIcon(FolderOpen, 'amber', light), onClick: async () => appendItemsToTarget(group.id, (await hostBridge.pickFolder()).items) },
+        { label: '扫描快捷方式导入', icon: mIcon(Sparkles, 'violet', light), onClick: () => openScanImportFor(group.id) },
+      ],
+    })
+  }
+
   const commitRenameModal = () => {
     if (!renameModal) return
     const trimmed = renameDraft.trim()
@@ -1038,22 +1062,15 @@ export default function App() {
                 onSelectFolderIconAnimation={(anim) => handleUpdateSettings({ folderIconAnimation: anim })}
                 onRenameGroup={(id, name) => patchEntry(id, { name })}
                 onChangeGroupColor={(id, groupColor) => patchEntry(id, { groupColor })}
-                onDeleteGroup={(id) => { setOverlay(null); removeEntry(id); showToast('分组已删除') }}
                 onReorderApps={(groupId, activeId, overId) => patchGroupChildren(groupId, (cs) => {
                   const o = cs.findIndex((c) => c.id === activeId), n = cs.findIndex((c) => c.id === overId)
                   return o < 0 || n < 0 ? cs : arrayMove(cs, o, n)
                 })}
                 onAppContextMenu={handleGroupAppContextMenu}
-                onPickFiles={async (gid) => appendItemsToTarget(gid, (await hostBridge.pickFiles()).items)}
-                onPickFolder={async (gid) => appendItemsToTarget(gid, (await hostBridge.pickFolder()).items)}
-                onOpenScanImport={openScanImportFor}
+                onSurfaceContextMenu={handleGroupSurfaceContextMenu}
                 onDropFiles={(files, gid) => hostBridge.dropFiles(files, gid)}
                 liveFolderItems={activeGroup.type === 'folder' ? liveFolderCache[activeGroup.id]?.items : undefined}
-                liveFolderTotal={activeGroup.type === 'folder' ? liveFolderCache[activeGroup.id]?.totalCount : undefined}
                 liveFolderLoading={liveFolderLoadingId === activeGroup.id}
-                onRefreshLiveFolder={(fid) => { const t = config.items.find((i) => i.id === fid && i.type === 'folder'); if (t) refreshLiveFolder(t) }}
-                onChangeFolderSort={(fid, sort) => { const t = config.items.find((i) => i.id === fid && i.type === 'folder'); patchEntry(fid, { folderSort: sort }); if (t) refreshLiveFolder({ ...t, folderSort: sort }, sort) }}
-                onOpenFolderInExplorer={(p) => hostBridge.openLocation(p)}
               />
             )}
 

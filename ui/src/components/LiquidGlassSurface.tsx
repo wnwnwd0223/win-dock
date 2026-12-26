@@ -36,6 +36,8 @@ interface LiquidGlassSurfaceProps {
   disableSvgRefract?: boolean
   directBlurCanvas?: boolean
   freezeBackdrop?: boolean
+  suppressOuterShadow?: boolean
+  smoothOuterShadow?: boolean
   onBoundsChange?: () => void
 }
 
@@ -145,6 +147,8 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     disableSvgRefract = false,
     directBlurCanvas = false,
     freezeBackdrop = false,
+    suppressOuterShadow = false,
+    smoothOuterShadow = false,
     onBoundsChange,
   }) => {
     const internalRef = useRef<HTMLDivElement | null>(null)
@@ -302,13 +306,15 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
       ? Math.max(0.84, opacity)
       : canvasFallbackTint ? Math.max(0.76, opacity) : isDegraded ? Math.max(0.48, opacity) : opacity
     const tintBackground = effectiveTintOpacity > 0.01 ? getFrostedTintGradient(material, isLight, effectiveTintOpacity) : undefined
-    const outerShadowClass = isMinimal
-      ? isLight ? 'shadow-md' : 'shadow-lg'
-      : isOfficialLiquid
-        ? isLight ? 'shadow-[0_16px_42px_-12px_rgba(15,23,42,0.24)]' : 'shadow-[0_18px_48px_-12px_rgba(0,0,0,0.48)]'
-        : material === 'frosted-acrylic'
-          ? isLight ? 'rim-acrylic-light' : 'rim-acrylic-dark'
-          : isLight ? 'rim-mica-light' : 'rim-mica-dark'
+    const outerShadowClass = suppressOuterShadow
+      ? 'shadow-[0_18px_48px_-12px_rgba(0,0,0,0)]'
+      : isMinimal
+        ? isLight ? 'shadow-md' : 'shadow-lg'
+        : isOfficialLiquid
+          ? isLight ? 'shadow-[0_16px_42px_-12px_rgba(15,23,42,0.24)]' : 'shadow-[0_18px_48px_-12px_rgba(0,0,0,0.48)]'
+          : material === 'frosted-acrylic'
+            ? isLight ? 'rim-acrylic-light' : 'rim-acrylic-dark'
+            : isLight ? 'rim-mica-light' : 'rim-mica-dark'
 
     const needsTextLegibilityShadow = !isMinimal && (effectiveTintOpacity < 0.45 || effectiveBlur < 12)
     const glassW = rect ? Math.ceil(rect.width) : 0
@@ -317,7 +323,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     return (
       <div
         ref={containerRef}
-        className={`relative ${roundedClass} ${outerShadowClass} ${isLight ? 'text-slate-800' : 'text-white/95'} ${className}`}
+        className={`relative ${roundedClass} ${outerShadowClass} ${smoothOuterShadow ? 'transition-[box-shadow] duration-[160ms] ease-out' : ''} ${isLight ? 'text-slate-800' : 'text-white/95'} ${className}`}
         style={{ overflow: allowOverflow ? 'visible' : 'clip', overflowClipMargin: allowOverflow ? undefined : '56px' }}
       >
         <div
