@@ -62,6 +62,8 @@ export const DEFAULT_SETTINGS: DockSettings = {
   shelfDepth: 54,
   shelfThickness: 7,
   shelfTilt: 48,
+  shelfTaper: 50,
+  shelfBottomGlow: false,
   shelfCustomMaterial: false,
   shelfMaterial: 'ios-liquid',
   shelfOpacity: 0.28,
@@ -358,6 +360,10 @@ class HostBridge {
   public async setAutoStart(enabled: boolean): Promise<{ enabled: boolean }> {
     if (!isWebViewHost()) return { enabled }
     return this.request('setAutoStart', { enabled })
+  }
+
+  public dismissAutoHideDock(): void {
+    this.fire('dismissAutoHideDock')
   }
 
   public async openDataFolder(): Promise<void> {

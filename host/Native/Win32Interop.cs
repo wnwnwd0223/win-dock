@@ -66,6 +66,18 @@ public static class Win32Interop
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetParent(IntPtr hWnd);
+
     [DllImport("user32.dll")]
     public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
@@ -114,6 +126,36 @@ public static class Win32Interop
             SetWindowLong(hWnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
         else
             SetWindowLong(hWnd, GWL_EXSTYLE, exStyle & ~WS_EX_TRANSPARENT);
+    }
+
+    /// <summary>
+    /// WebView2CompositionControl creates an unowned top-level Chrome_WidgetWin_1 companion window in the
+    /// msedgewebview2.exe process without WS_EX_TRANSPARENT. Although non-topmost, it sits directly above
+    /// the Windows desktop (Progman/SysListView32) and intercepts desktop clicks across the entire Dock
+    /// window rect. Marking it click-through restores full desktop control while keeping all Dock input intact
+    /// (since WebView2CompositionControl routes input via the WPF host window).
+    /// </summary>
+    public static void EnsureWebViewCompanionWindowsClickThrough(uint browserPid)
+    {
+        if (browserPid == 0) return;
+        var sb = new System.Text.StringBuilder(64);
+        EnumWindows((hWnd, _) =>
+        {
+            GetWindowThreadProcessId(hWnd, out uint pid);
+            if (pid != browserPid) return true;
+            if (GetParent(hWnd) != IntPtr.Zero) return true;
+            sb.Clear();
+            GetClassName(hWnd, sb, sb.Capacity);
+            if (sb.ToString().StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal))
+            {
+                int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
+                if ((exStyle & WS_EX_TRANSPARENT) == 0)
+                {
+                    SetWindowLong(hWnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
     }
 
     public static bool IsMouseButtonDown()

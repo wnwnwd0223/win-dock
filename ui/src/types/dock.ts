@@ -130,6 +130,8 @@ export interface DockSettings {
   shelfDepth: number
   shelfThickness: number
   shelfTilt: number
+  shelfTaper?: number
+  shelfBottomGlow?: boolean
   shelfCustomMaterial: boolean
   shelfMaterial: GlassMaterial
   shelfOpacity: number

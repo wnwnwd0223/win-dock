@@ -74,14 +74,12 @@ interface GroupFolderIconProps {
 export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
   ({
     color = 'amber',
-    childrenItems = [],
     isOpen = false,
     folderIconAnimation = 'flap-3d',
     isLiveFolder = false,
   }) => {
     const palette =
       GROUP_COLOR_MAP[(color as GroupColor) in GROUP_COLOR_MAP ? (color as GroupColor) : 'amber']
-    const previews = childrenItems.slice(0, 4)
 
     const isFlap = folderIconAnimation === 'flap-3d'
     const isMorph = folderIconAnimation === 'ios-shrink'
@@ -98,11 +96,10 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
             ? 'translate3d(0, 6%, 0) perspective(135px) rotateX(-28deg)'
             : 'translate3d(0, 2%, 0) perspective(140px) rotateX(-12deg) scale(0.96)'
 
-    // 3 inner paper/app cards tucked inside the folder pocket
+    // 3 clean minimalist paper sheets tucked inside the folder pocket (no cluttered app thumbnails)
     const paperCards = [
       {
         key: 'left',
-        item: previews[1],
         closed: 'translate3d(-4%, 6%, 0) rotate(-3deg) scale(0.86)',
         openFlap: 'translate3d(-26%, -42%, 0) rotate(-18deg) scale(0.96)',
         openSoft: 'translate3d(-12%, -20%, 0) rotate(-9deg) scale(0.88)',
@@ -111,7 +108,6 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
       },
       {
         key: 'right',
-        item: previews[2],
         closed: 'translate3d(4%, 6%, 0) rotate(3deg) scale(0.86)',
         openFlap: 'translate3d(26%, -40%, 0) rotate(18deg) scale(0.96)',
         openSoft: 'translate3d(12%, -18%, 0) rotate(9deg) scale(0.88)',
@@ -120,7 +116,6 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
       },
       {
         key: 'center',
-        item: previews[0],
         closed: 'translate3d(0, 4%, 0) rotate(0deg) scale(0.9)',
         openFlap: 'translate3d(0, -52%, 0) rotate(-2deg) scale(1.02)',
         openSoft: 'translate3d(0, -26%, 0) rotate(0deg) scale(0.92)',
@@ -203,19 +198,10 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
                 willChange: 'transform',
               }}
             >
-              {card.item?.iconUrl ? (
-                <img
-                  src={card.item.iconUrl}
-                  alt=""
-                  draggable={false}
-                  className="w-full h-full object-contain"
-                />
-              ) : (
-                <div className="w-[70%] space-y-[2px] opacity-35">
-                  <div className="h-[2px] w-full rounded-full bg-slate-500" />
-                  <div className="h-[2px] w-[72%] rounded-full bg-slate-500" />
-                </div>
-              )}
+              <div className="w-[70%] space-y-[2px] opacity-35">
+                <div className="h-[2px] w-full rounded-full bg-slate-500" />
+                <div className="h-[2px] w-[72%] rounded-full bg-slate-500" />
+              </div>
             </div>
           ))}
         </div>
@@ -242,38 +228,9 @@ export const GroupFolderIcon: React.FC<GroupFolderIconProps> = React.memo(
             }}
           />
 
-          {previews.length > 0 ? (
-            <div
-              className="relative z-10 grid grid-cols-2 gap-[3px] p-[14%] w-full h-full place-items-center"
-              style={{
-                opacity: isOpen && (isFlap || isMorph) ? 0.45 : 1,
-                transform: isOpen && isMorph ? 'scale(1.16)' : 'scale(1)',
-                transition: 'opacity 200ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
-              }}
-            >
-              {previews.map((item) => (
-                <div
-                  key={item.id}
-                  className="w-full h-full rounded-[22%] bg-black/18 flex items-center justify-center overflow-hidden p-[1px]"
-                >
-                  {item.iconUrl ? (
-                    <img
-                      src={item.iconUrl}
-                      alt=""
-                      draggable={false}
-                      className="w-full h-full object-contain"
-                    />
-                  ) : (
-                    <div className="w-[70%] h-[70%] rounded-xs bg-white/70" />
-                  )}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="relative z-10 flex items-center justify-center opacity-75">
-              <div className="w-[38%] h-[3px] rounded-full bg-white/80 shadow-xs" />
-            </div>
-          )}
+          <div className="relative z-10 flex items-center justify-center opacity-75">
+            <div className="w-[38%] h-[3px] rounded-full bg-white/80 shadow-xs" />
+          </div>
 
           {/* Tiny crisp hard-drive/folder sync pill for live local directory stacks */}
           {isLiveFolder && (

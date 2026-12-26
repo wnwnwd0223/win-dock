@@ -54,8 +54,10 @@ public partial class MainWindow : Window
     private bool _hasOpenOverlay = false;
     private bool _isDialogOpen = false;
     private bool _wasMouseDown = false;
+    private bool _wasInsideInteractive = false;
     private bool _draggingInside = false;
     private bool _edgeTriggered = false;
+    private long _edgeRetriggerBlockedUntil = 0;
     private bool _liveAffinityActive = false;
     private bool _isClickThrough = true;
     private long _clickThroughGraceUntil = 0;
@@ -186,6 +188,7 @@ public partial class MainWindow : Window
         bool webOk = await InitializeWebViewAsync();
         if (!webOk) return;
 
+        Win32Interop.EnsureWebViewCompanionWindowsClickThrough(WebView.CoreWebView2?.BrowserProcessId ?? 0);
         UpdateActualWindowPixelRect();
         _liveBackdropService = new LiveBackdropService(OnLiveBackdropFrameReady);
 
@@ -983,6 +986,13 @@ public partial class MainWindow : Window
                     });
                     break;
 
+                case "dismissAutoHideDock":
+                    _edgeTriggered = false;
+                    _clickThroughGraceUntil = 0;
+                    _edgeRetriggerBlockedUntil = Environment.TickCount64 + 500;
+                    SendEvent("edgeHover", new { active = false });
+                    break;
+
                 case "openDataFolder":
                     ShellHelper.OpenInExplorer(_dataDir);
                     SendResponse(reqId, new { ok = true });
@@ -1295,6 +1305,7 @@ public partial class MainWindow : Window
         {
             if (_isClosing || _hwnd == IntPtr.Zero || !IsVisible) return;
             uint webPid = WebView.CoreWebView2?.BrowserProcessId ?? 0;
+            Win32Interop.EnsureWebViewCompanionWindowsClickThrough(webPid);
 
             // 1. Fullscreen auto-avoidance
             bool nextFs = _config.Settings.AutoHideFullscreen &&
@@ -1444,14 +1455,23 @@ public partial class MainWindow : Window
                 _draggingInside = false;
             }
 
+            // Notify WebView2 whenever cursor truly leaves interactive Dock/overlay bounds so
+            // hover waves/tooltips never get stuck after switching the window back to click-through!
+            if (_wasInsideInteractive && !insideInteractive && !_draggingInside)
+            {
+                SendEvent("pointerLeftDock", new { });
+            }
+            _wasInsideInteractive = insideInteractive;
+
             bool withinX = pt.X >= _winLeftPx && pt.X <= _winLeftPx + _winWidthPx;
             int triggerBandPx = (int)Math.Ceiling(6 * _dpiY);
-            int hideOffsetPx = (int)Math.Ceiling(148 * _dpiY);
+            double hideOffsetDip = Math.Max(148.0, _config.Settings.BottomMargin + _config.Settings.IconSize + 96.0);
+            int hideOffsetPx = (int)Math.Ceiling(hideOffsetDip * _dpiY);
             bool atBottomTrigger = withinX && pt.Y >= _workBottomPx - triggerBandPx && pt.Y <= _workBottomPx + triggerBandPx;
 
             if (_config.Settings.AutoHide)
             {
-                if (atBottomTrigger && !_edgeTriggered)
+                if (atBottomTrigger && !_edgeTriggered && Environment.TickCount64 >= _edgeRetriggerBlockedUntil)
                 {
                     _edgeTriggered = true;
                     _clickThroughGraceUntil = Environment.TickCount64 + 480;
@@ -1468,11 +1488,22 @@ public partial class MainWindow : Window
             bool inGracePeriod = Environment.TickCount64 <= _clickThroughGraceUntil;
             bool shouldBlockClickThrough = _isDialogOpen || insideInteractive || _draggingInside || inGracePeriod;
 
-            if (!_isDialogOpen && _hasOpenOverlay && isMouseDown && !_wasMouseDown && !insideInteractive)
+            // Global click-outside dismissal: dismiss overlays AND auto-hidden Dock immediately (0ms delay),
+            // even when user clicked the Dock base first and then clicks beside the Dock near screen bottom!
+            bool dockVisibleUnderAutoHide = _config.Settings.AutoHide && (_edgeTriggered || _interactiveRects.Count > 0);
+            if (!_isDialogOpen && (_hasOpenOverlay || dockVisibleUnderAutoHide) && isMouseDown && !_wasMouseDown && !insideInteractive)
             {
                 if (!IsPointOverTrayMenu(pt))
                 {
-                    SendEvent("outsideClick", new { });
+                    if (_config.Settings.AutoHide)
+                    {
+                        _edgeTriggered = false;
+                        _clickThroughGraceUntil = 0;
+                        _edgeRetriggerBlockedUntil = Environment.TickCount64 + 380;
+                        shouldBlockClickThrough = false;
+                        SendEvent("edgeHover", new { active = false });
+                    }
+                    SendEvent("outsideClick", new { dismissDock = _config.Settings.AutoHide });
                 }
             }
             _wasMouseDown = isMouseDown;
@@ -1525,11 +1556,44 @@ public partial class MainWindow : Window
         }
     }
 
+    private static Icon LoadEmbeddedAppIcon()
+    {
+        try
+        {
+            var asm = System.Reflection.Assembly.GetExecutingAssembly();
+            using var stream = asm.GetManifestResourceStream("GlassDock.Assets.app.ico");
+            if (stream != null)
+            {
+                return new Icon(stream);
+            }
+        }
+        catch { }
+        return SystemIcons.Application;
+    }
+
+    private void ApplyWindowIcon()
+    {
+        try
+        {
+            var asm = System.Reflection.Assembly.GetExecutingAssembly();
+            using var stream = asm.GetManifestResourceStream("GlassDock.Assets.app.ico");
+            if (stream != null)
+            {
+                Icon = System.Windows.Media.Imaging.BitmapFrame.Create(
+                    stream,
+                    System.Windows.Media.Imaging.BitmapCreateOptions.None,
+                    System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+            }
+        }
+        catch { }
+    }
+
     private void SetupTrayIcon()
     {
+        ApplyWindowIcon();
         _trayMenu = new WinForms.ContextMenuStrip();
 
-        var toggleShow = new WinForms.ToolStripMenuItem("显示 / 隐藏 GlassDock");
+        var toggleShow = new WinForms.ToolStripMenuItem("显示 / 隐藏 Win Dock");
         toggleShow.Click += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             if (_isClosing) return;
@@ -1565,7 +1629,7 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() => SendEvent("autoStartChanged", new { enabled = actual }));
         };
 
-        var exitItem = new WinForms.ToolStripMenuItem("退出 GlassDock");
+        var exitItem = new WinForms.ToolStripMenuItem("退出 Win Dock");
         exitItem.Click += (_, _) => Dispatcher.BeginInvoke(() =>
         {
             _reallyExit = true;
@@ -1589,8 +1653,8 @@ public partial class MainWindow : Window
 
         _trayIcon = new WinForms.NotifyIcon
         {
-            Icon = SystemIcons.Application,
-            Text = "GlassDock 液态玻璃桌面",
+            Icon = LoadEmbeddedAppIcon(),
+            Text = "Win Dock 液态玻璃桌面",
             Visible = true,
             ContextMenuStrip = _trayMenu
         };

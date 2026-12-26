@@ -185,6 +185,12 @@ public class DockSettings
     [JsonPropertyName("shelfTilt")]
     public int ShelfTilt { get; set; } = 48;
 
+    [JsonPropertyName("shelfTaper")]
+    public int ShelfTaper { get; set; } = 50;
+
+    [JsonPropertyName("shelfBottomGlow")]
+    public bool ShelfBottomGlow { get; set; } = false;
+
     [JsonPropertyName("shelfCustomMaterial")]
     public bool ShelfCustomMaterial { get; set; } = false;
 
@@ -353,7 +359,7 @@ public static class ConfigStore
         }
         if (cfg.Settings.SaturationBoost < 80) cfg.Settings.SaturationBoost = 220;
         if (cfg.Settings.ShelfDepth < 32) cfg.Settings.ShelfDepth = 54;
-        if (cfg.Settings.ShelfThickness < 2) cfg.Settings.ShelfThickness = 7;
+        if (cfg.Settings.ShelfThickness < 0) cfg.Settings.ShelfThickness = 7;
         if (cfg.Settings.ShelfTilt < 24) cfg.Settings.ShelfTilt = 48;
         if (cfg.Settings.WaveIntensity < 40) cfg.Settings.WaveIntensity = 100;
     }

@@ -109,6 +109,8 @@ export default function App() {
 
   const toastTimerRef = useRef<number | null>(null)
   const leaveHideTimerRef = useRef<number | null>(null)
+  const autoHideDismissTimerRef = useRef<number | null>(null)
+  const autoHideDismissLockUntilRef = useRef<number>(0)
   const saveDebounceRef = useRef<number | null>(null)
   const pendingConfigRef = useRef<DockConfig | null>(null)
   const lastRectSigRef = useRef<string>('')
@@ -383,6 +385,48 @@ export default function App() {
     }
   }, [config?.settings.backdropMode, commitDecodedBackdrop])
 
+  const dismissAutoHideDockNow = useCallback((notifyHost = true) => {
+    if (leaveHideTimerRef.current) {
+      window.clearTimeout(leaveHideTimerRef.current)
+      leaveHideTimerRef.current = null
+    }
+    if (autoHideDismissTimerRef.current) {
+      window.clearTimeout(autoHideDismissTimerRef.current)
+      autoHideDismissTimerRef.current = null
+    }
+    autoHideDismissLockUntilRef.current = performance.now() + 360
+    setEdgeHovered(false)
+    setDockHovered(false)
+    if (notifyHost) {
+      hostBridge.dismissAutoHideDock()
+    }
+  }, [])
+
+  const scheduleDismissAutoHideDock = useCallback(
+    (delayMs = 0) => {
+      if (!latestStateRef.current.config?.settings.autoHide) return
+      if (autoHideDismissTimerRef.current) {
+        window.clearTimeout(autoHideDismissTimerRef.current)
+        autoHideDismissTimerRef.current = null
+      }
+      if (delayMs <= 0) {
+        dismissAutoHideDockNow(true)
+        return
+      }
+      autoHideDismissTimerRef.current = window.setTimeout(() => {
+        autoHideDismissTimerRef.current = null
+        if (!latestStateRef.current.config?.settings.autoHide) return
+        // Cancel auto-dismiss if user opened an overlay during the brief launch nudge
+        const st = latestStateRef.current
+        if (st.activeGroupId || st.searchOpen || st.settingsOpen || st.scanTargetGroupId !== undefined || st.contextMenu) {
+          return
+        }
+        dismissAutoHideDockNow(true)
+      }, delayMs)
+    },
+    [dismissAutoHideDockNow]
+  )
+
   // Native host events
   useEffect(() => {
     const offDrop = hostBridge.on('filesDropped', (payload) => {
@@ -390,11 +434,23 @@ export default function App() {
         appendItemsToTarget(payload.targetGroupId ?? null, payload.items)
       }
     })
-    const offOutside = hostBridge.on('outsideClick', () => {
+    const offOutside = hostBridge.on('outsideClick', (payload) => {
       closeAllOverlays()
+      if (payload?.dismissDock || latestStateRef.current.config?.settings.autoHide) {
+        dismissAutoHideDockNow(false)
+      }
     })
     const offEdge = hostBridge.on('edgeHover', (payload) => {
-      setEdgeHovered(Boolean(payload?.active))
+      const active = Boolean(payload?.active)
+      if (!active) {
+        if (leaveHideTimerRef.current) {
+          window.clearTimeout(leaveHideTimerRef.current)
+          leaveHideTimerRef.current = null
+        }
+        // Clear dockHovered too so a missed WebView2 mouseleave after click-through toggle never pins the Dock open!
+        setDockHovered(false)
+      }
+      setEdgeHovered(active)
     })
     const offBackdrop = hostBridge.on('backdropUpdated', (payload) => {
       if (payload?.backdropUrl) {
@@ -702,16 +758,24 @@ export default function App() {
     async (
       name: string,
       path: string,
-      forceNew = false
+      forceNew = false,
+      dismissDelayMs = 0
     ): Promise<'activated' | 'minimized' | 'launched' | undefined> => {
       const res = await hostBridge.launch(path, forceNew)
       if (!res.ok) {
         showToast(`无法打开「${name}」，请检查路径是否存在`)
         return undefined
       }
+      // Auto-hide Dock immediately after launching/toggling any app so the newly focused window is unobstructed
+      if (latestStateRef.current.config?.settings.autoHide) {
+        if (dismissDelayMs <= 0) {
+          closeAllOverlays()
+        }
+        scheduleDismissAutoHideDock(dismissDelayMs)
+      }
       return res.action ?? 'launched'
     },
-    [showToast]
+    [closeAllOverlays, scheduleDismissAutoHideDock, showToast]
   )
 
   const handleDockItemClick = useCallback(
@@ -720,6 +784,10 @@ export default function App() {
       restingCenterX: number,
       shiftKey: boolean
     ): Promise<'activated' | 'minimized' | 'launched' | void> => {
+      if (autoHideDismissTimerRef.current) {
+        window.clearTimeout(autoHideDismissTimerRef.current)
+        autoHideDismissTimerRef.current = null
+      }
       if (replayTimerRef.current) {
         window.clearTimeout(replayTimerRef.current)
         replayTimerRef.current = null
@@ -755,7 +823,7 @@ export default function App() {
       } else if (entry.type === 'app') {
         if (st.activeGroupId) setActiveGroupId(null)
         setWindowPreview(null)
-        return await handleLaunch(entry.name, entry.path, shiftKey)
+        return await handleLaunch(entry.name, entry.path, shiftKey, 230)
       }
     },
     [handleLaunch, maybeRefreshLiveBackdrop, refreshLiveFolder, updateAnchorForGroup]
@@ -868,10 +936,6 @@ export default function App() {
     hostBridge.dropFiles(files, null, { dropAction: 'openWithApp', targetAppPath: appEntry.path })
   }, [])
 
-  const handleDropFilesToRecycleBin = useCallback((files: FileList) => {
-    hostBridge.dropFiles(files, null, { dropAction: 'recycle' })
-  }, [])
-
   const handleAddLiveFolder = useCallback(
     (folderPath: string, folderName: string) => {
       const normalized = folderPath.trim()
@@ -960,64 +1024,6 @@ export default function App() {
       showToast('已恢复默认图标')
     },
     [persistConfig, showToast]
-  )
-
-  const handleRecycleBinContextMenu = useCallback(
-    (e: React.MouseEvent) => {
-      const st = latestStateRef.current
-      const lightNow = st.config
-        ? resolveColorMode(st.config.settings.colorMode, st.systemLight) === 'light'
-        : false
-      const rbItems: ContextMenuItem[] = [
-        {
-          label: '打开回收站',
-          icon: <ExternalLink className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
-          onClick: () => hostBridge.openRecycleBin(),
-        },
-      ]
-      if (recycleBin.itemCount > 0) {
-        rbItems.push({
-          label: `清空回收站（${recycleBin.itemCount} 项）`,
-          icon: <Trash2 className="w-4 h-4" />,
-          danger: true,
-          dividerBefore: true,
-          onClick: () => {
-            // Two-step confirmation inside context menu to prevent accidental data loss
-            setContextMenu({
-              x: e.clientX,
-              y: e.clientY,
-              items: [
-                {
-                  label: `确认永久清空 ${recycleBin.itemCount} 项`,
-                  icon: <Trash2 className="w-4 h-4" />,
-                  danger: true,
-                  onClick: async () => {
-                    const res = await hostBridge.emptyRecycleBin()
-                    if (res.ok) showToast('回收站已清空')
-                  },
-                },
-                {
-                  label: '取消',
-                  icon: <RotateCcw className="w-4 h-4" />,
-                  onClick: () => setContextMenu(null),
-                },
-              ],
-            })
-          },
-        })
-      }
-      rbItems.push({
-        label: '在 Dock 隐藏回收站',
-        icon: <Minus className="w-4 h-4" />,
-        dividerBefore: true,
-        onClick: () => {
-          handleUpdateSettings({ showRecycleBin: false })
-          showToast('已隐藏回收站（可在设置 → 系统体验恢复）')
-        },
-      })
-      setContextMenu({ x: e.clientX, y: e.clientY, items: rbItems })
-    },
-    [recycleBin.itemCount, showToast]
   )
 
   const handleToggleSettings = useCallback(async () => {
@@ -1217,17 +1223,50 @@ export default function App() {
               ]
             : []),
           {
+            label:
+              recycleBin.itemCount > 0
+                ? `打开回收站（${recycleBin.itemCount} 项）`
+                : '打开回收站',
+            icon: <ExternalLink className={`w-4 h-4 ${lightNow ? 'text-sky-600' : 'text-sky-400'}`} />,
+            dividerBefore: true,
+            onClick: () => hostBridge.openRecycleBin(),
+          },
+          ...(recycleBin.itemCount > 0
+            ? [
+                {
+                  label: `清空回收站（${recycleBin.itemCount} 项）`,
+                  icon: <Trash2 className="w-4 h-4" />,
+                  danger: true,
+                  onClick: () => {
+                    setContextMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      items: [
+                        {
+                          label: `确认永久清空 ${recycleBin.itemCount} 项`,
+                          icon: <Trash2 className="w-4 h-4" />,
+                          danger: true,
+                          onClick: async () => {
+                            const res = await hostBridge.emptyRecycleBin()
+                            if (res.ok) showToast('回收站已清空')
+                          },
+                        },
+                        {
+                          label: '取消',
+                          icon: <RotateCcw className="w-4 h-4" />,
+                          onClick: () => setContextMenu(null),
+                        },
+                      ],
+                    })
+                  },
+                },
+              ]
+            : []),
+          {
             label: '材质、动效与设置',
             icon: <SlidersHorizontal className="w-4 h-4" />,
             dividerBefore: true,
-            onClick: async () => {
-              await maybeRefreshLiveBackdrop()
-              setActiveGroupId(null)
-              setSearchOpen(false)
-              setScanTargetGroupId(undefined)
-              setRenameModal(null)
-              setSettingsOpen(true)
-            },
+            onClick: handleToggleSettings,
           },
         ],
       })
@@ -1237,9 +1276,11 @@ export default function App() {
       handleAddGroup,
       handleAddLiveFolder,
       handleAddSpacer,
+      handleToggleSettings,
       knownFolders,
-      maybeRefreshLiveBackdrop,
       openScanImportFor,
+      recycleBin.itemCount,
+      showToast,
     ]
   )
 
@@ -1482,15 +1523,31 @@ export default function App() {
         )
       }
 
+      menuItems.push(
+        {
+          label: '新建虚拟分组',
+          icon: <FolderPlus className={`w-4 h-4 ${lightNow ? 'text-amber-600' : 'text-amber-400'}`} />,
+          dividerBefore: true,
+          onClick: handleAddGroup,
+        },
+        {
+          label: '材质、动效与设置',
+          icon: <SlidersHorizontal className="w-4 h-4" />,
+          onClick: handleToggleSettings,
+        }
+      )
+
       setContextMenu({ x: e.clientX, y: e.clientY, items: menuItems })
     },
     [
       appendItemsToTarget,
+      handleAddGroup,
       handleAddSpacer,
       handleDockContextMenu,
       handleLaunch,
       handlePickCustomIconForEntry,
       handleRestoreDefaultIconForEntry,
+      handleToggleSettings,
       maybeRefreshLiveBackdrop,
       persistConfig,
       refreshLiveFolder,
@@ -1721,7 +1778,7 @@ export default function App() {
   const liveBottomMargin = dockDragPos ? dockDragPos.bottomMargin : settings.bottomMargin
   const liveDockOffsetX = dockDragPos ? dockDragPos.offsetX : (settings.dockOffsetX ?? 0)
   const renameBottomPx = liveBottomMargin + settings.iconSize + 52
-  const glassLayoutKey = `${liveBottomMargin}-${liveDockOffsetX}-${settings.iconSize}-${settings.dockStyle}-${settings.shelfLength}-${settings.shelfDepth}-${settings.shelfThickness}-${settings.shelfTilt}-${isDockHidden ? 1 : 0}`
+  const glassLayoutKey = `${liveBottomMargin}-${liveDockOffsetX}-${settings.iconSize}-${settings.dockStyle}-${settings.shelfLength}-${settings.shelfDepth}-${settings.shelfThickness}-${settings.shelfTilt}-${settings.shelfTaper ?? 50}-${isDockHidden ? 1 : 0}`
 
   return (
     <div
@@ -2006,6 +2063,8 @@ export default function App() {
                     shelfDepth: DEFAULT_SETTINGS.shelfDepth,
                     shelfThickness: DEFAULT_SETTINGS.shelfThickness,
                     shelfTilt: DEFAULT_SETTINGS.shelfTilt,
+                    shelfTaper: DEFAULT_SETTINGS.shelfTaper,
+                    shelfBottomGlow: DEFAULT_SETTINGS.shelfBottomGlow,
                     shelfCustomMaterial: DEFAULT_SETTINGS.shelfCustomMaterial,
                     shelfMaterial: DEFAULT_SETTINGS.shelfMaterial,
                     shelfOpacity: DEFAULT_SETTINGS.shelfOpacity,
@@ -2139,6 +2198,7 @@ export default function App() {
       <motion.div
         onMouseEnter={() => {
           if (!settings.autoHide) return
+          if (isDockHidden || performance.now() < autoHideDismissLockUntilRef.current) return
           if (leaveHideTimerRef.current) {
             window.clearTimeout(leaveHideTimerRef.current)
             leaveHideTimerRef.current = null
@@ -2176,7 +2236,6 @@ export default function App() {
           items={config.items}
           activeGroupId={activeGroupId}
           searchOpen={searchOpen}
-          settingsOpen={settingsOpen}
           hasOpenOverlay={hasOpenOverlay}
           dockStyle={settings.dockStyle}
           material={settings.material}
@@ -2195,6 +2254,8 @@ export default function App() {
           shelfDepth={settings.shelfDepth}
           shelfThickness={settings.shelfThickness}
           shelfTilt={settings.shelfTilt}
+          shelfTaper={settings.shelfTaper ?? 50}
+          shelfBottomGlow={Boolean(settings.shelfBottomGlow)}
           shelfCustomMaterial={settings.shelfCustomMaterial}
           shelfMaterial={settings.shelfMaterial}
           shelfOpacity={settings.shelfOpacity}
@@ -2213,8 +2274,6 @@ export default function App() {
           showTooltips={settings.showTooltips}
           showRunningIndicators={settings.showRunningIndicators}
           runningApps={runningApps}
-          showRecycleBin={settings.showRecycleBin}
-          recycleBin={recycleBin}
           layoutKey={glassLayoutKey}
           paused={isDockHidden}
           onBoundsChange={schedulePushRects}
@@ -2225,11 +2284,6 @@ export default function App() {
           onReorder={handleDockReorder}
           onDropFiles={handleDockDropFiles}
           onDropFilesOnApp={handleDropFilesOnApp}
-          onDropFilesToRecycleBin={handleDropFilesToRecycleBin}
-          onRecycleBinClick={() => hostBridge.openRecycleBin()}
-          onRecycleBinContextMenu={handleRecycleBinContextMenu}
-          onQuickAddGroup={handleAddGroup}
-          onToggleSettings={handleToggleSettings}
           onStartDockDrag={handleStartDockDrag}
           onResetDockPosition={handleResetDockPosition}
           onAppHoverPreview={handleAppHoverPreview}

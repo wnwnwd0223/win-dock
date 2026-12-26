@@ -18,7 +18,7 @@ import {
 } from '@dnd-kit/core'
 import { SortableContext, horizontalListSortingStrategy, useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { AppWindow, Plus, SlidersHorizontal } from 'lucide-react'
+import { AppWindow } from 'lucide-react'
 import type {
   BackdropMode,
   CornerStyle,
@@ -29,14 +29,13 @@ import type {
   GroupColor,
   HoverEffect,
   MotionFeel,
-  RecycleBinState,
   ResolvedColorMode,
   ViewportMetrics,
 } from '../types/dock'
 import { getCornerRadiusClass, getMotionFeel } from '../theme/designTokens'
+import { hostBridge } from '../bridge/hostBridge'
 import { LiquidGlassSurface } from './LiquidGlassSurface'
 import { GroupFolderIcon, GROUP_COLOR_MAP } from './GroupFolderIcon'
-import { RecycleBinIcon } from './RecycleBinIcon'
 
 /**
  * Smooth continuous Gaussian bell curve (RuanMei Desk / macOS Dock fluid rolling wave).
@@ -53,7 +52,6 @@ interface DockBarProps {
   items: DockEntry[]
   activeGroupId: string | null
   searchOpen: boolean
-  settingsOpen: boolean
   hasOpenOverlay: boolean
   dockStyle: DockStyle
   material: GlassMaterial
@@ -72,6 +70,8 @@ interface DockBarProps {
   shelfDepth: number
   shelfThickness: number
   shelfTilt: number
+  shelfTaper?: number
+  shelfBottomGlow?: boolean
   shelfCustomMaterial: boolean
   shelfMaterial: GlassMaterial
   shelfOpacity: number
@@ -90,8 +90,6 @@ interface DockBarProps {
   showTooltips: boolean
   showRunningIndicators: boolean
   runningApps: Record<string, number>
-  showRecycleBin: boolean
-  recycleBin: RecycleBinState
   layoutKey?: string | number
   paused?: boolean
   onBoundsChange?: () => void
@@ -106,11 +104,6 @@ interface DockBarProps {
   onReorder: (activeId: string, overId: string) => void
   onDropFiles: (files: FileList, targetGroupId: string | null) => void
   onDropFilesOnApp: (files: FileList, appEntry: DockEntry) => void
-  onDropFilesToRecycleBin: (files: FileList) => void
-  onRecycleBinClick: () => void
-  onRecycleBinContextMenu: (e: React.MouseEvent) => void
-  onQuickAddGroup: () => void
-  onToggleSettings: () => void
   onStartDockDrag: (e: React.PointerEvent) => void
   onResetDockPosition: () => void
   onAppHoverPreview?: (entry: DockEntry | null, centerX: number, runningCount: number) => void
@@ -568,6 +561,7 @@ const SortableDockItem: React.FC<SortableDockItemProps> = React.memo(
 
           {/* Fixed-height, fixed-width slot: ZERO layout reflow on hover/wave! */}
           <div
+            data-left-icon="1"
             className="relative flex items-end justify-center"
             style={{ width: baseSize, height: baseSize }}
           >
@@ -773,7 +767,6 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     items,
     activeGroupId,
     searchOpen,
-    settingsOpen,
     hasOpenOverlay,
     dockStyle,
     material,
@@ -792,6 +785,8 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     shelfDepth,
     shelfThickness,
     shelfTilt,
+    shelfTaper = 50,
+    shelfBottomGlow = false,
     shelfCustomMaterial,
     shelfMaterial,
     shelfOpacity,
@@ -810,8 +805,6 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     showTooltips,
     showRunningIndicators,
     runningApps,
-    showRecycleBin,
-    recycleBin,
     layoutKey,
     paused = false,
     onBoundsChange,
@@ -822,11 +815,6 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     onReorder,
     onDropFiles,
     onDropFilesOnApp,
-    onDropFilesToRecycleBin,
-    onRecycleBinClick,
-    onRecycleBinContextMenu,
-    onQuickAddGroup,
-    onToggleSettings,
     onStartDockDrag,
     onResetDockPosition,
     onAppHoverPreview,
@@ -834,13 +822,14 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
   }) => {
     const mouseX = useMotionValue(Infinity)
     const [dragFileOverDock, setDragFileOverDock] = useState(false)
-    const [dragOverRecycleBin, setDragOverRecycleBin] = useState(false)
     const [isSortingDock, setIsSortingDock] = useState(false)
     const [hoveredTooltip, setHoveredTooltip] = useState<{ label: string; count?: number } | null>(
       null
     )
 
     const slotElsRef = useRef<(HTMLDivElement | null)[]>([])
+    const iconsZoneRef = useRef<HTMLDivElement | null>(null)
+    const iconsZoneBoundsRef = useRef<{ left: number; right: number }>({ left: 0, right: 0 })
     const restingCentersRef = useRef<number[]>([])
     const dockLeftRef = useRef<number>(0)
     const dockWidthRef = useRef<number>(360)
@@ -848,11 +837,34 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     const hideTooltipTimerRef = useRef<number | null>(null)
     const tablePoolRef = useRef<HTMLDivElement | null>(null)
 
+    const resetWaveAndHover = useCallback(() => {
+      mouseX.set(Infinity)
+      onAppHoverPreview?.(null, 0, 0)
+      if (tablePoolRef.current) tablePoolRef.current.style.opacity = '0'
+      if (hideTooltipTimerRef.current) {
+        window.clearTimeout(hideTooltipTimerRef.current)
+        hideTooltipTimerRef.current = null
+      }
+      tooltipVisibleRef.current = false
+      setHoveredTooltip(null)
+    }, [mouseX, onAppHoverPreview])
+
     useEffect(() => {
+      const offLeft = hostBridge.on('pointerLeftDock', () => {
+        resetWaveAndHover()
+      })
+      const onWindowBlur = () => resetWaveAndHover()
+      window.addEventListener('blur', onWindowBlur)
       return () => {
+        offLeft()
+        window.removeEventListener('blur', onWindowBlur)
         if (hideTooltipTimerRef.current) window.clearTimeout(hideTooltipTimerRef.current)
       }
-    }, [])
+    }, [resetWaveAndHover])
+
+    useEffect(() => {
+      if (paused) resetWaveAndHover()
+    }, [paused, resetWaveAndHover])
 
     const isLight = resolvedMode === 'light'
     const isShelf = dockStyle === 'glass-shelf'
@@ -864,24 +876,6 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     const maxScale = 1 + 0.62 * intensity
     const maxLift = 18 * intensity
     const waveSigma = Math.max(62, baseIconSize * 1.48)
-
-    // Smooth GPU push for right-side divider & utility buttons so rightmost magnified icon never crowds them!
-    const rawUtilityPushX = useTransform(mouseX, (mx) => {
-      if (!isWave || isSortingDock || !Number.isFinite(mx)) return 0
-      const centers = restingCentersRef.current
-      if (centers.length === 0) return 0
-      const extraUnit = baseIconSize * (maxScale - 1)
-      let sum = 0
-      for (let j = 0; j < centers.length; j++) {
-        sum += extraUnit * gaussianWaveWeight(mx - centers[j], waveSigma)
-      }
-      return Math.min(28, sum * 0.38)
-    })
-    const utilityPushX = useSpring(rawUtilityPushX, {
-      ...feel.dockSpring,
-      restDelta: 0.15,
-      restSpeed: 0.4,
-    })
 
     // Subtle pure-GPU horizontal breathing of the 3D glass tabletop / pill under the wave (0 layout reflow!)
     const rawDeckBreathScaleX = useTransform(mouseX, (mx) => {
@@ -919,14 +913,24 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
         dockWidthRef.current = dr.width
       }
       const next: number[] = []
+      let minLeft = Infinity
+      let maxRight = -Infinity
       for (let i = 0; i < items.length; i++) {
         const el = slotElsRef.current[i]
         if (el) {
           const r = el.getBoundingClientRect()
           next[i] = r.left + r.width / 2
+          if (r.left < minLeft) minLeft = r.left
+          if (r.right > maxRight) maxRight = r.right
         }
       }
       restingCentersRef.current = next
+      if (Number.isFinite(minLeft) && Number.isFinite(maxRight) && maxRight > minLeft) {
+        iconsZoneBoundsRef.current = { left: minLeft, right: maxRight }
+      } else if (iconsZoneRef.current) {
+        const zr = iconsZoneRef.current.getBoundingClientRect()
+        iconsZoneBoundsRef.current = { left: zr.left, right: zr.right }
+      }
     }, [dockRef, items.length])
 
     useLayoutEffect(() => {
@@ -1051,8 +1055,14 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
 
     const horizontalShelfPad = Math.max(16, Math.min(96, Math.round(shelfLength)))
     const safeDepth = Math.max(32, Math.min(92, Math.round(shelfDepth)))
-    const safeThickness = Math.max(2, Math.min(18, Math.round(shelfThickness)))
+    const safeThickness = Math.max(0, Math.min(18, Math.round(shelfThickness)))
     const safeTilt = Math.max(24, Math.min(64, Math.round(shelfTilt)))
+    const safeTaper = Math.max(0, Math.min(100, Math.round(shelfTaper)))
+    // Exponential perspective mapping: 0 -> ~2600px (nearly parallel straight edges), 50 -> exact 420px (existing default), 100 -> 155px (sharp trapezoid taper)
+    const shelfPerspectivePx =
+      safeTaper <= 50
+        ? Math.round(2600 * Math.pow(420 / 2600, safeTaper / 50))
+        : Math.round(420 * Math.pow(155 / 420, (safeTaper - 50) / 50))
     const shelfTotalHeight = safeDepth + safeThickness
 
     const dockItemsContent = (
@@ -1074,7 +1084,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
           onDragEnd={handleDragEnd}
         >
           <SortableContext items={items.map((i) => i.id)} strategy={horizontalListSortingStrategy}>
-            <div className="flex items-end gap-2.5">
+            <div ref={iconsZoneRef} className="flex items-end gap-2.5">
               {items.map((entry, idx) => {
                 const isActive =
                   ((entry.type === 'group' || entry.type === 'folder') && entry.id === activeGroupId) ||
@@ -1111,112 +1121,6 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
             </div>
           </SortableContext>
         </DndContext>
-
-        {/* Right-side divider + utility buttons glide gracefully out of the wave's way */}
-        <motion.div
-          style={isWave ? { x: utilityPushX, willChange: 'transform' } : undefined}
-          className="flex items-end"
-        >
-          <div
-            className={`ml-2.5 mr-2 self-end mb-[18px] h-7 w-[1px] rounded-full ${
-              isLight ? 'bg-slate-900/18' : 'bg-white/24'
-            }`}
-          />
-
-          <div className="flex items-center gap-1.5 self-end pb-[12px]">
-            {showRecycleBin && (
-              <motion.button
-                type="button"
-                whileHover={{ scale: 1.14, y: -4 }}
-                whileTap={{ scale: 0.9 }}
-                transition={{ type: 'spring', ...feel.spring }}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onRecycleBinClick()
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  onRecycleBinContextMenu(e)
-                }}
-                onDragOver={(e) => {
-                  if (e.dataTransfer.types.includes('Files')) {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    setDragOverRecycleBin(true)
-                  }
-                }}
-                onDragLeave={() => setDragOverRecycleBin(false)}
-                onDrop={(e) => {
-                  setDragOverRecycleBin(false)
-                  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    onDropFilesToRecycleBin(e.dataTransfer.files)
-                  }
-                }}
-                title={
-                  recycleBin.itemCount > 0
-                    ? `回收站（${recycleBin.itemCount} 项，${(recycleBin.sizeBytes / 1024 / 1024).toFixed(1)} MB）· 拖入文件可移至回收站，右键清空`
-                    : '回收站（空）· 拖入文件可移至回收站'
-                }
-                style={{
-                  width: Math.min(44, Math.max(36, Math.round(baseIconSize * 0.84))),
-                  height: Math.min(44, Math.max(36, Math.round(baseIconSize * 0.84))),
-                }}
-                className={`relative rounded-2xl flex items-center justify-center cursor-pointer transition-colors ${
-                  dragOverRecycleBin ? 'bg-rose-500/25 ring-2 ring-rose-400' : ''
-                }`}
-              >
-                <RecycleBinIcon
-                  itemCount={recycleBin.itemCount}
-                  isLight={isLight}
-                  isDragOver={dragOverRecycleBin}
-                />
-              </motion.button>
-            )}
-
-            <motion.button
-              type="button"
-              whileHover={{ scale: 1.15, y: -3 }}
-              whileTap={{ scale: 0.9 }}
-              transition={{ type: 'spring', ...feel.spring }}
-              onClick={(e) => {
-                e.stopPropagation()
-                onQuickAddGroup()
-              }}
-              title="新建分组"
-              className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
-                isLight
-                  ? 'text-slate-700/85 hover:text-slate-950 hover:bg-slate-900/8'
-                  : 'text-white/80 hover:text-white hover:bg-white/12'
-              }`}
-            >
-              <Plus className="w-[18px] h-[18px] drop-shadow-[0_2px_6px_rgba(0,0,0,0.4)]" strokeWidth={2.3} />
-            </motion.button>
-
-            <motion.button
-              type="button"
-              whileHover={{ scale: 1.15, y: -3 }}
-              whileTap={{ scale: 0.9 }}
-              transition={{ type: 'spring', ...feel.spring }}
-              onClick={(e) => {
-                e.stopPropagation()
-                onToggleSettings()
-              }}
-              title="材质、动效与设置"
-              className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
-                settingsOpen
-                  ? 'text-sky-400 bg-sky-500/18 shadow-[0_0_14px_rgba(56,189,248,0.45)]'
-                  : isLight
-                    ? 'text-slate-700/85 hover:text-slate-950 hover:bg-slate-900/8'
-                    : 'text-white/80 hover:text-white hover:bg-white/12'
-              }`}
-            >
-              <SlidersHorizontal className="w-[18px] h-[18px] drop-shadow-[0_2px_6px_rgba(0,0,0,0.4)]" strokeWidth={2.1} />
-            </motion.button>
-          </div>
-        </motion.div>
       </>
     )
 
@@ -1242,23 +1146,33 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
     return (
       <div
         onMouseMove={(e) => {
-          mouseX.set(e.clientX)
-          if (tablePoolRef.current) {
-            const relX = e.clientX - dockLeftRef.current - 90
-            tablePoolRef.current.style.opacity = '1'
-            tablePoolRef.current.style.transform = `translate3d(${relX}px, 0, 0)`
+          const target = e.target as HTMLElement | null
+          const onLeftIcon = Boolean(target?.closest('[data-left-icon="1"]'))
+          const { left: zoneLeft, right: zoneRight } = iconsZoneBoundsRef.current
+          // Keep wave strictly inside the actual icon span (never stay magnified in outer shelf padding)
+          const pad = 4
+          const insideIconZone =
+            onLeftIcon ||
+            (zoneRight > zoneLeft && e.clientX >= zoneLeft - pad && e.clientX <= zoneRight + pad)
+
+          if (insideIconZone) {
+            mouseX.set(e.clientX)
+            if (tablePoolRef.current) {
+              if (shelfBottomGlow) {
+                const relX = e.clientX - dockLeftRef.current - 90
+                tablePoolRef.current.style.opacity = '1'
+                tablePoolRef.current.style.transform = `translate3d(${relX}px, 0, 0)`
+              } else {
+                tablePoolRef.current.style.opacity = '0'
+              }
+            }
+          } else {
+            mouseX.set(Infinity)
+            if (tablePoolRef.current) tablePoolRef.current.style.opacity = '0'
           }
         }}
         onMouseLeave={() => {
-          mouseX.set(Infinity)
-          onAppHoverPreview?.(null, 0, 0)
-          if (tablePoolRef.current) tablePoolRef.current.style.opacity = '0'
-          if (hideTooltipTimerRef.current) {
-            window.clearTimeout(hideTooltipTimerRef.current)
-            hideTooltipTimerRef.current = null
-          }
-          tooltipVisibleRef.current = false
-          setHoveredTooltip(null)
+          resetWaveAndHover()
         }}
         onContextMenu={(e) => {
           e.preventDefault()
@@ -1341,7 +1255,7 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
               className="pointer-events-none absolute inset-x-0 bottom-0"
               style={{
                 height: shelfTotalHeight,
-                perspective: '420px',
+                perspective: `${shelfPerspectivePx}px`,
                 perspectiveOrigin: '50% 100%',
                 scaleX: isWave ? deckBreathScaleX : 1,
                 transformOrigin: '50% 100%',
@@ -1391,18 +1305,22 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
                   }`}
                   contentClassName="w-full h-full relative overflow-hidden rounded-[inherit]"
                 >
-                  {/* Specular tabletop sheen line across horizontal glass deck */}
+                  {/* Subtle top sheen only (no extra bright glow band along the bottom edge) */}
                   <div
                     className="w-full h-full"
                     style={{
                       opacity: Math.min(1, activeShelfSpecular / 100),
-                      background: isLight
-                        ? 'linear-gradient(180deg, rgba(255,255,255,0.48) 0%, rgba(255,255,255,0.06) 46%, rgba(255,255,255,0.3) 100%)'
-                        : 'linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.02) 48%, rgba(255,255,255,0.16) 100%)',
+                      background: shelfBottomGlow
+                        ? isLight
+                          ? 'linear-gradient(180deg, rgba(255,255,255,0.48) 0%, rgba(255,255,255,0.06) 46%, rgba(255,255,255,0.3) 100%)'
+                          : 'linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.02) 48%, rgba(255,255,255,0.16) 100%)'
+                        : isLight
+                          ? 'linear-gradient(180deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.04) 48%, rgba(255,255,255,0) 100%)'
+                          : 'linear-gradient(180deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0.02) 48%, rgba(255,255,255,0) 100%)',
                     }}
                   />
 
-                  {/* RuanMei-style tabletop cursor light pool gliding directly beneath the wave crest */}
+                  {/* Optional tabletop cursor light pool (off by default to keep bottom clean without extra light) */}
                   <div
                     ref={tablePoolRef}
                     className="pointer-events-none absolute top-0 bottom-0 left-0 w-[180px] transition-opacity duration-200"
@@ -1417,27 +1335,34 @@ export const DockBar: React.FC<DockBarProps> = React.memo(
                 </LiquidGlassSurface>
               </div>
 
-              {/* Polished Front Cut-Glass Thickness Bevel Edge (customizable 2px..18px!) */}
-              <div
-                className="absolute inset-x-[1px] bottom-0 rounded-b-[10px] rounded-t-[2px] overflow-hidden"
-                style={{
-                  height: safeThickness,
-                  background: shelfFrontEdgeBackground,
-                  boxShadow: isLight
-                    ? 'inset 0 1px 0 rgba(255,255,255,0.98), inset 0 -1px 0 rgba(148,163,184,0.35), 0 4px 12px rgba(15,23,42,0.18)'
-                    : 'inset 0 1px 0 rgba(255,255,255,0.78), inset 0 -1px 0 rgba(0,0,0,0.45), 0 6px 18px rgba(0,0,0,0.68)',
-                }}
-              >
-                {/* Internal cut-glass crystal refraction highlight band */}
+              {/* Polished Front Cut-Glass Thickness Bevel Edge (completely removed when thickness === 0px -> zero bright bottom line!) */}
+              {safeThickness > 0 && (
                 <div
-                  className="w-full h-[42%]"
+                  className="absolute inset-x-[1px] bottom-0 rounded-b-[10px] rounded-t-[2px] overflow-hidden"
                   style={{
-                    opacity: Math.min(1, activeShelfSpecular / 100),
-                    background:
-                      'linear-gradient(90deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.72) 50%, rgba(255,255,255,0.18) 100%)',
+                    height: safeThickness,
+                    background: shelfFrontEdgeBackground,
+                    boxShadow: shelfBottomGlow
+                      ? isLight
+                        ? 'inset 0 1px 0 rgba(255,255,255,0.98), inset 0 -1px 0 rgba(148,163,184,0.35), 0 4px 12px rgba(15,23,42,0.18)'
+                        : 'inset 0 1px 0 rgba(255,255,255,0.78), inset 0 -1px 0 rgba(0,0,0,0.45), 0 6px 18px rgba(0,0,0,0.68)'
+                      : isLight
+                        ? 'inset 0 -1px 0 rgba(148,163,184,0.28), 0 4px 12px rgba(15,23,42,0.16)'
+                        : 'inset 0 -1px 0 rgba(0,0,0,0.45), 0 6px 18px rgba(0,0,0,0.6)',
                   }}
-                />
-              </div>
+                >
+                  {shelfBottomGlow && (
+                    <div
+                      className="w-full h-[42%]"
+                      style={{
+                        opacity: Math.min(1, activeShelfSpecular / 100),
+                        background:
+                          'linear-gradient(90deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.72) 50%, rgba(255,255,255,0.18) 100%)',
+                      }}
+                    />
+                  )}
+                </div>
+              )}
             </motion.div>
 
             {/* Standing Foreground Icons on top of the 3D glass table */}

@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   FolderOpen,
+  Layers,
   Monitor,
   Moon,
   Palette,
@@ -37,7 +38,7 @@ import {
 } from '../theme/designTokens'
 import { LiquidGlassSurface } from './LiquidGlassSurface'
 
-type SettingsTab = 'appearance' | 'motion' | 'system'
+type SettingsTab = 'tray' | 'glass' | 'drawer' | 'system'
 
 interface SettingsOverlayProps {
   settings: DockSettings
@@ -90,12 +91,13 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
   onExitApp,
   onClose,
 }) => {
-  const [tab, setTab] = useState<SettingsTab>('appearance')
+  const [tab, setTab] = useState<SettingsTab>('tray')
   const [tabDir, setTabDir] = useState<number>(1)
   const isLight = resolvedMode === 'light'
   const feel = getMotionFeel(settings.motionFeel)
   const roundedClass = getCornerRadiusClass(settings.cornerStyle, 'panel')
   const currentMaterialMeta = getMaterialMeta(settings.material)
+
   const applyMaterialPreset = (matId: typeof settings.material) => {
     const meta = getMaterialMeta(matId)
     onUpdateSettings({
@@ -103,6 +105,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
       ...meta.preset,
     })
   }
+
   const applyShelfMaterialPreset = (matId: typeof settings.shelfMaterial) => {
     const meta = getMaterialMeta(matId)
     onUpdateSettings({
@@ -112,11 +115,14 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
       shelfSpecular: meta.preset.specularIntensity,
     })
   }
+
   const glassTransparencyPct = Math.round((1 - settings.glassOpacity) * 100)
   const shelfTransparencyPct = Math.round((1 - settings.shelfOpacity) * 100)
+  const shelfTaperVal = settings.shelfTaper ?? 50
+  const shelfBottomGlowVal = Boolean(settings.shelfBottomGlow)
   const waveScaleLabel = (1 + 0.62 * (settings.waveIntensity / 100)).toFixed(2)
 
-  const tabOrder: SettingsTab[] = ['appearance', 'motion', 'system']
+  const tabOrder: SettingsTab[] = ['tray', 'glass', 'drawer', 'system']
   const switchTab = (next: SettingsTab) => {
     if (next === tab) return
     setTabDir(tabOrder.indexOf(next) > tabOrder.indexOf(tab) ? 1 : -1)
@@ -138,19 +144,23 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
   }
 
   const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'appearance', label: '材质与主题', icon: <Palette className="w-3.5 h-3.5" /> },
-    { id: 'motion', label: '丝滑动效', icon: <Wand2 className="w-3.5 h-3.5" /> },
-    { id: 'system', label: '行为与系统', icon: <Sliders className="w-3.5 h-3.5" /> },
+    { id: 'tray', label: '托盘样式', icon: <Layers className="w-3.5 h-3.5" /> },
+    { id: 'glass', label: '液态玻璃', icon: <Palette className="w-3.5 h-3.5" /> },
+    { id: 'drawer', label: '神灯与文件夹', icon: <Wand2 className="w-3.5 h-3.5" /> },
+    { id: 'system', label: '系统与行为', icon: <Sliders className="w-3.5 h-3.5" /> },
   ]
 
   const subtleCard = isLight
     ? 'border-slate-900/10 bg-white/55 hover:bg-white/80 text-slate-800'
     : 'border-white/12 bg-white/6 hover:bg-white/12 text-white/92'
 
-  // Explicitly sets readable text color in BOTH dark & light modes!
   const activeCard = isLight
     ? 'border-sky-500 bg-sky-500/18 text-slate-900 shadow-[0_0_14px_rgba(14,165,233,0.22)]'
     : 'border-sky-400 bg-sky-500/22 text-white shadow-[0_0_16px_rgba(56,189,248,0.28)]'
+
+  const panelSection = isLight
+    ? 'p-3 rounded-2xl border border-slate-900/10 bg-white/50 text-slate-800 space-y-2.5'
+    : 'p-3 rounded-2xl border border-white/14 bg-white/6 text-white/92 space-y-2.5'
 
   const sliderTrackStyle = (val: number, min: number, max: number, disabled = false): React.CSSProperties => {
     const pct = Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100))
@@ -167,7 +177,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
       animate={{ opacity: 1, y: 0, scale: 1, transition: { type: 'spring', ...feel.spring } }}
       exit={{ opacity: 0, y: 10, scale: 0.96, transition: feel.fastExit }}
       style={{ willChange: 'transform, opacity' }}
-      className="pointer-events-auto w-[min(94vw,548px)]"
+      className="pointer-events-auto w-[min(94vw,612px)]"
     >
       <LiquidGlassSurface
         surfaceRef={overlayRef}
@@ -187,16 +197,16 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         onBoundsChange={onBoundsChange}
         contentClassName="p-4"
       >
-        {/* Header + Animated Segmented Tabs */}
+        {/* Header + 4 Clearly Separated Category Tabs */}
         <div className="flex items-center justify-between gap-2 mb-3.5">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <Sparkles className={`w-4 h-4 ${isLight ? 'text-sky-600' : 'text-sky-400'}`} />
             <h3
               className={`text-[14px] font-semibold ${
                 isLight ? 'text-slate-800' : 'text-white/95'
               }`}
             >
-              GlassDock 美化工作台
+              Win Dock 工作台
             </h3>
           </div>
 
@@ -212,7 +222,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   key={t.id}
                   type="button"
                   onClick={() => switchTab(t.id)}
-                  className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium cursor-pointer transition-colors ${
+                  className={`relative flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
                     active
                       ? 'text-white'
                       : isLight
@@ -237,7 +247,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+            className={`w-7 h-7 shrink-0 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
               isLight
                 ? 'bg-slate-900/8 hover:bg-slate-900/15 text-slate-700'
                 : 'bg-white/10 hover:bg-white/20 text-white/80'
@@ -247,12 +257,13 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
           </button>
         </div>
 
-        {/* Tab Body — custom(tabDir) variants guarantee true forward/backward exit direction + zero horizontal scrollbar flash */}
-        <div className="min-h-[320px] max-h-[410px] overflow-y-auto overflow-x-hidden glass-scroll pr-0.5 text-[12px]">
+        {/* Tab Body */}
+        <div className="min-h-[340px] max-h-[430px] overflow-y-auto overflow-x-hidden glass-scroll pr-0.5 text-[12px]">
           <AnimatePresence mode="wait" initial={false} custom={tabDir}>
-            {tab === 'appearance' && (
+            {/* ================= TAB 1: Dock 托盘样式（形态 + 3D 几何 + 托盘独立材质 + 图标悬停） ================= */}
+            {tab === 'tray' && (
               <motion.div
-                key="tab-appearance"
+                key="tab-tray"
                 custom={tabDir}
                 variants={tabVariants}
                 initial="initial"
@@ -260,43 +271,14 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 exit="exit"
                 className="space-y-3.5"
               >
-                {/* Color Mode + Corner Style */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                      明暗主题
-                    </div>
+                {/* 1. Dock Tray Morphology + Corner Style */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className={`font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
+                      Dock 托盘形态
+                    </span>
                     <div
-                      className={`grid grid-cols-3 p-0.5 rounded-xl border ${
-                        isLight ? 'bg-slate-900/6 border-slate-900/10' : 'bg-white/8 border-white/12'
-                      }`}
-                    >
-                      {COLOR_MODES.map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => onUpdateSettings({ colorMode: m.id })}
-                          className={`flex items-center justify-center gap-1 py-1.5 rounded-[10px] text-[11px] font-medium cursor-pointer transition-colors ${
-                            settings.colorMode === m.id
-                              ? 'bg-sky-500 text-white shadow-xs'
-                              : isLight
-                                ? 'text-slate-700 hover:text-slate-900'
-                                : 'text-white/70 hover:text-white'
-                          }`}
-                        >
-                          {m.icon}
-                          <span>{m.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                      轮廓圆角
-                    </div>
-                    <div
-                      className={`grid grid-cols-3 p-0.5 rounded-xl border ${
+                      className={`inline-flex p-0.5 rounded-xl border ${
                         isLight ? 'bg-slate-900/6 border-slate-900/10' : 'bg-white/8 border-white/12'
                       }`}
                     >
@@ -305,7 +287,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           key={c.id}
                           type="button"
                           onClick={() => onUpdateSettings({ cornerStyle: c.id })}
-                          className={`py-1.5 rounded-[10px] text-[11px] font-medium cursor-pointer transition-colors ${
+                          className={`px-2 py-0.5 rounded-[9px] text-[10.5px] font-medium cursor-pointer transition-colors ${
                             settings.cornerStyle === c.id
                               ? 'bg-sky-500 text-white shadow-xs'
                               : isLight
@@ -318,13 +300,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       ))}
                     </div>
                   </div>
-                </div>
 
-                {/* Dock Tray Morphology: 3D Glass Tabletop vs Floating Pill */}
-                <div>
-                  <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                    Dock 玻璃托盘形态
-                  </div>
                   <div className="grid grid-cols-2 gap-2">
                     {DOCK_STYLE_OPTIONS.map((opt) => {
                       const active = settings.dockStyle === opt.id
@@ -384,45 +360,60 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* 3D Glass Tabletop Size & Material Controls (shown when 3D glass-shelf is active) */}
+                {/* 2. 3D Glass Tabletop Geometry & Style Fine-Tuning */}
                 {settings.dockStyle === 'glass-shelf' && (
-                  <div
-                    className={`p-3 rounded-2xl border space-y-2.5 ${
-                      isLight
-                        ? 'border-slate-900/10 bg-white/50 text-slate-800'
-                        : 'border-white/14 bg-white/6 text-white/92'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
+                  <div className={panelSection}>
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-[12px]">
-                        3D 玻璃台面尺寸与材质微调
+                        3D 玻璃托盘几何与光效
                       </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({ shelfCustomMaterial: !settings.shelfCustomMaterial })
-                        }
-                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer transition-colors ${
-                          settings.shelfCustomMaterial ? activeCard : subtleCard
-                        }`}
-                      >
-                        <span>台面独立材质</span>
-                        <span
-                          className={`w-2 h-2 rounded-full ${
-                            settings.shelfCustomMaterial
-                              ? 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]'
-                              : 'bg-slate-400/50'
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({ shelfBottomGlow: !shelfBottomGlowVal })
+                          }
+                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer transition-colors ${
+                            shelfBottomGlowVal ? activeCard : subtleCard
                           }`}
-                        />
-                      </button>
+                          title="关闭后彻底去除托盘底边反光带与贴地扫光"
+                        >
+                          <span>托盘底部光线</span>
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              shelfBottomGlowVal
+                                ? 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]'
+                                : 'bg-slate-400/50'
+                            }`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateSettings({ shelfCustomMaterial: !settings.shelfCustomMaterial })
+                          }
+                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer transition-colors ${
+                            settings.shelfCustomMaterial ? activeCard : subtleCard
+                          }`}
+                        >
+                          <span>托盘独立材质</span>
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              settings.shelfCustomMaterial
+                                ? 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]'
+                                : 'bg-slate-400/50'
+                            }`}
+                          />
+                        </button>
+                      </div>
                     </div>
 
-                    {/* Length / Depth / Thickness / Tilt Sliders */}
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                    {/* Geometry Sliders (Length, Depth, Tilt, Taper, Thickness) */}
+                    <div className="grid grid-cols-2 gap-x-3.5 gap-y-2.5">
                       <div>
                         <div className="flex justify-between mb-1 text-[11.5px]">
                           <span className={isLight ? 'text-slate-700' : 'text-white/80'}>
-                            台面长度（左右延伸）
+                            托盘长度（左右延伸）
                           </span>
                           <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
                             +{settings.shelfLength}px
@@ -445,7 +436,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       <div>
                         <div className="flex justify-between mb-1 text-[11.5px]">
                           <span className={isLight ? 'text-slate-700' : 'text-white/80'}>
-                            台面宽度（前后纵深）
+                            托盘宽度（前后纵深）
                           </span>
                           <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
                             {settings.shelfDepth}px
@@ -468,21 +459,25 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       <div>
                         <div className="flex justify-between mb-1 text-[11.5px]">
                           <span className={isLight ? 'text-slate-700' : 'text-white/80'}>
-                            玻璃厚度（前切棱边）
+                            左右收拢角度（梯形斜度）
                           </span>
                           <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
-                            {settings.shelfThickness}px
+                            {shelfTaperVal === 0
+                              ? '0% · 平直'
+                              : shelfTaperVal === 50
+                                ? '50% · 默认'
+                                : `${shelfTaperVal}%`}
                           </span>
                         </div>
                         <input
                           type="range"
-                          min={2}
-                          max={18}
-                          step={1}
-                          value={settings.shelfThickness}
-                          style={sliderTrackStyle(settings.shelfThickness, 2, 18)}
+                          min={0}
+                          max={100}
+                          step={2}
+                          value={shelfTaperVal}
+                          style={sliderTrackStyle(shelfTaperVal, 0, 100)}
                           onChange={(e) =>
-                            onUpdateSettings({ shelfThickness: parseInt(e.target.value, 10) })
+                            onUpdateSettings({ shelfTaper: parseInt(e.target.value, 10) })
                           }
                           className="w-full glass-slider"
                         />
@@ -510,12 +505,35 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           className="w-full glass-slider"
                         />
                       </div>
+
+                      <div className="col-span-2">
+                        <div className="flex justify-between mb-1 text-[11.5px]">
+                          <span className={isLight ? 'text-slate-700' : 'text-white/80'}>
+                            托盘前切厚度（拉到 0px 彻底去除底边线）
+                          </span>
+                          <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
+                            {settings.shelfThickness === 0 ? '0px · 无底边' : `${settings.shelfThickness}px`}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={18}
+                          step={1}
+                          value={settings.shelfThickness}
+                          style={sliderTrackStyle(settings.shelfThickness, 0, 18)}
+                          onChange={(e) =>
+                            onUpdateSettings({ shelfThickness: parseInt(e.target.value, 10) })
+                          }
+                          className="w-full glass-slider"
+                        />
+                      </div>
                     </div>
 
                     {/* Optional Independent Tabletop Material & Optical Sliders */}
                     {settings.shelfCustomMaterial && (
                       <div
-                        className={`pt-2 border-t space-y-2 ${
+                        className={`pt-2.5 border-t space-y-2 ${
                           isLight ? 'border-slate-900/10' : 'border-white/12'
                         }`}
                       >
@@ -543,7 +561,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                         <div className="grid grid-cols-3 gap-2.5">
                           <div>
                             <div className="flex justify-between mb-1 text-[11px]">
-                              <span>台面磨砂</span>
+                              <span>托盘磨砂</span>
                               <span className="opacity-65">
                                 {settings.shelfBlur === 0 ? '极清透' : `${settings.shelfBlur}px`}
                               </span>
@@ -563,7 +581,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           </div>
                           <div>
                             <div className="flex justify-between mb-1 text-[11px]">
-                              <span>台面通透</span>
+                              <span>托盘通透</span>
                               <span className="opacity-65">{shelfTransparencyPct}%</span>
                             </div>
                             <input
@@ -584,7 +602,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           </div>
                           <div>
                             <div className="flex justify-between mb-1 text-[11px]">
-                              <span>台面高光</span>
+                              <span>托盘高光</span>
                               <span className="opacity-65">{settings.shelfSpecular}%</span>
                             </div>
                             <input
@@ -606,10 +624,222 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 )}
 
+                {/* 3. Dock Icons Layout + Hover Wave */}
+                <div className={panelSection}>
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-[12px]">Dock 图标尺寸与悬停波浪</span>
+                    <div className="flex items-center gap-1.5">
+                      {[
+                        {
+                          label: '底部倒影',
+                          val: settings.showReflection,
+                          toggle: () => onUpdateSettings({ showReflection: !settings.showReflection }),
+                        },
+                        {
+                          label: '悬停名称',
+                          val: settings.showTooltips,
+                          toggle: () => onUpdateSettings({ showTooltips: !settings.showTooltips }),
+                        },
+                      ].map((t) => (
+                        <button
+                          key={t.label}
+                          type="button"
+                          onClick={t.toggle}
+                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium cursor-pointer transition-colors ${
+                            t.val ? activeCard : subtleCard
+                          }`}
+                        >
+                          <span>{t.label}</span>
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              t.val ? 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]' : 'bg-slate-400/45'
+                            }`}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex justify-between mb-1 text-[11.5px]">
+                        <span className={isLight ? 'text-slate-700' : 'text-white/80'}>图标尺寸</span>
+                        <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
+                          {settings.iconSize}px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={38}
+                        max={62}
+                        step={2}
+                        value={settings.iconSize}
+                        style={sliderTrackStyle(settings.iconSize, 38, 62)}
+                        onChange={(e) =>
+                          onUpdateSettings({ iconSize: parseInt(e.target.value, 10) })
+                        }
+                        className="w-full glass-slider"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between mb-1 text-[11.5px]">
+                        <span className={isLight ? 'text-slate-700' : 'text-white/80'}>底部悬浮高度</span>
+                        <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
+                          {settings.bottomMargin}px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={280}
+                        step={2}
+                        value={settings.bottomMargin}
+                        style={sliderTrackStyle(settings.bottomMargin, 0, 280)}
+                        onChange={(e) =>
+                          onUpdateSettings({ bottomMargin: parseInt(e.target.value, 10) })
+                        }
+                        className="w-full glass-slider"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {HOVER_EFFECT_OPTIONS.map((opt) => {
+                      const active = settings.hoverEffect === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ hoverEffect: opt.id })}
+                          className={`p-2 rounded-xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
+                            active ? activeCard : subtleCard
+                          }`}
+                        >
+                          <div className="font-semibold text-[11.5px]">{opt.name}</div>
+                          <div
+                            className={`text-[10px] mt-0.5 leading-snug ${
+                              isLight ? 'text-slate-600' : 'text-white/60'
+                            }`}
+                          >
+                            {opt.desc}
+                          </div>
+                        </button>
+                      )
+                    })}
+                    <div
+                      className={`p-2 rounded-xl border flex flex-col justify-center ${
+                        settings.hoverEffect === 'macos-wave'
+                          ? isLight
+                            ? 'border-sky-500/40 bg-sky-500/10 text-slate-800'
+                            : 'border-sky-400/40 bg-sky-500/12 text-white/90'
+                          : isLight
+                            ? 'border-slate-900/12 bg-slate-900/4 text-slate-500 opacity-60'
+                            : 'border-white/12 bg-white/4 text-white/55 opacity-60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-medium mb-1">
+                        <span>波浪拱起幅度</span>
+                        <span>{waveScaleLabel}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={40}
+                        max={160}
+                        step={5}
+                        disabled={settings.hoverEffect !== 'macos-wave'}
+                        value={settings.waveIntensity}
+                        style={sliderTrackStyle(
+                          settings.waveIntensity,
+                          40,
+                          160,
+                          settings.hoverEffect !== 'macos-wave'
+                        )}
+                        onChange={(e) =>
+                          onUpdateSettings({ waveIntensity: parseInt(e.target.value, 10) })
+                        }
+                        className="w-full glass-slider"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+
+            {/* ================= TAB 2: 液态玻璃面板设置（主题 + 穿透源 + 材质预设 + 6 项光学参数） ================= */}
+            {tab === 'glass' && (
+              <motion.div
+                key="tab-glass"
+                custom={tabDir}
+                variants={tabVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="space-y-3.5"
+              >
+                {/* Color Mode + Backdrop Source */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
+                      明暗主题
+                    </div>
+                    <div
+                      className={`grid grid-cols-3 p-0.5 rounded-xl border ${
+                        isLight ? 'bg-slate-900/6 border-slate-900/10' : 'bg-white/8 border-white/12'
+                      }`}
+                    >
+                      {COLOR_MODES.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ colorMode: m.id })}
+                          className={`flex items-center justify-center gap-1 py-1.5 rounded-[10px] text-[11px] font-medium cursor-pointer transition-colors ${
+                            settings.colorMode === m.id
+                              ? 'bg-sky-500 text-white shadow-xs'
+                              : isLight
+                                ? 'text-slate-700 hover:text-slate-900'
+                                : 'text-white/70 hover:text-white'
+                          }`}
+                        >
+                          {m.icon}
+                          <span>{m.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
+                      玻璃穿透背景来源
+                    </div>
+                    <div
+                      className={`grid grid-cols-2 p-0.5 rounded-xl border ${
+                        isLight ? 'bg-slate-900/6 border-slate-900/10' : 'bg-white/8 border-white/12'
+                      }`}
+                    >
+                      {(['wallpaper', 'live'] as BackdropMode[]).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => onUpdateSettings({ backdropMode: mode })}
+                          className={`py-1.5 rounded-[10px] text-[11px] font-medium cursor-pointer transition-colors ${
+                            settings.backdropMode === mode
+                              ? 'bg-sky-500 text-white shadow-xs'
+                              : isLight
+                                ? 'text-slate-700 hover:text-slate-900'
+                                : 'text-white/70 hover:text-white'
+                          }`}
+                        >
+                          {mode === 'wallpaper' ? '桌面壁纸（省电）' : '实时窗口（DXGI）'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
                 {/* Official rdev/liquid-glass-react Presets (4 Modes · 0% tint unobstructed) */}
                 <div>
                   <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                    liquid-glass-react 官方推荐预设（4 款 · 0% 遮挡底色纯原味）
+                    液态玻璃核心预设（4 款 · 0% 遮挡底色纯原味）
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     {MATERIAL_OPTIONS.filter((m) => m.category === 'liquid').map((mat) => {
@@ -681,23 +911,17 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 </div>
 
                 {/* Official liquid-glass-react Optical Fine-Tuning Panel */}
-                <div
-                  className={`p-3 rounded-2xl border space-y-2.5 ${
-                    isLight
-                      ? 'border-slate-900/10 bg-white/50 text-slate-800'
-                      : 'border-white/14 bg-white/6 text-white/92'
-                  }`}
-                >
+                <div className={panelSection}>
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-[12px]">
-                      liquid-glass-react 官方参数精调（{currentMaterialMeta.name}）
+                      液态玻璃光学参数精调（{currentMaterialMeta.name}）
                     </span>
                     <span className={`text-[10.5px] ${isLight ? 'text-slate-500' : 'text-white/55'}`}>
-                      100% 通透 = 官方纯水滴无底色
+                      100% 通透 = 纯水滴无底色
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                  <div className="grid grid-cols-2 gap-x-3.5 gap-y-2.5">
                     <div>
                       <div className="flex justify-between mb-1 text-[11.5px]">
                         <span className={isLight ? 'text-slate-700' : 'text-white/85'}>
@@ -853,9 +1077,10 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
               </motion.div>
             )}
 
-            {tab === 'motion' && (
+            {/* ================= TAB 3: 神灯与文件夹动画面板（点击文件夹展开动效 + 图标姿态 + 阻尼手感） ================= */}
+            {tab === 'drawer' && (
               <motion.div
-                key="tab-motion"
+                key="tab-drawer"
                 custom={tabDir}
                 variants={tabVariants}
                 initial="initial"
@@ -863,81 +1088,21 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 exit="exit"
                 className="space-y-3.5"
               >
-                {/* Hover effects (5 choices + 1 live-feel hint card for balanced 3x2 grid) */}
-                <div>
-                  <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                    Dock 图标悬停动效
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {HOVER_EFFECT_OPTIONS.map((opt) => {
-                      const active = settings.hoverEffect === opt.id
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => onUpdateSettings({ hoverEffect: opt.id })}
-                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
-                            active ? activeCard : subtleCard
-                          }`}
-                        >
-                          <div className="font-semibold text-[12px]">{opt.name}</div>
-                          <div
-                            className={`text-[10px] mt-0.5 leading-snug ${
-                              isLight ? 'text-slate-600' : 'text-white/60'
-                            }`}
-                          >
-                            {opt.desc}
-                          </div>
-                        </button>
-                      )
-                    })}
-                    <div
-                      className={`p-2 rounded-2xl border flex flex-col justify-center ${
-                        settings.hoverEffect === 'macos-wave'
-                          ? isLight
-                            ? 'border-sky-500/40 bg-sky-500/10 text-slate-800'
-                            : 'border-sky-400/40 bg-sky-500/12 text-white/90'
-                          : isLight
-                            ? 'border-slate-900/12 bg-slate-900/4 text-slate-500 opacity-60'
-                            : 'border-white/12 bg-white/4 text-white/55 opacity-60'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-[11px] font-medium mb-1">
-                        <span>波浪拱起幅度</span>
-                        <span>{waveScaleLabel}×</span>
+                {/* Section 1: Bubble / Genie Expand Animations */}
+                <div className={panelSection}>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold text-[12px]">
+                        ① 点击文件夹展开动效（神灯 WebGL / GSAP Flip）
                       </div>
-                      <input
-                        type="range"
-                        min={40}
-                        max={160}
-                        step={5}
-                        disabled={settings.hoverEffect !== 'macos-wave'}
-                        value={settings.waveIntensity}
-                        style={sliderTrackStyle(
-                          settings.waveIntensity,
-                          40,
-                          160,
-                          settings.hoverEffect !== 'macos-wave'
-                        )}
-                        onChange={(e) =>
-                          onUpdateSettings({ waveIntensity: parseInt(e.target.value, 10) })
-                        }
-                        className="w-full glass-slider"
-                      />
+                      <div className={`text-[10.5px] mt-0.5 ${isLight ? 'text-slate-600' : 'text-white/55'}`}>
+                        控制点击分组或实时目录后，气泡抽屉的弹出与收回方式
+                      </div>
                     </div>
-                  </div>
-                </div>
-
-                {/* Open-source animation engines: GSAP + Flip & genie-web */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className={`font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                      文件夹展开动效（GSAP + Flip / genie-web 开源驱动）
-                    </span>
                     <button
                       type="button"
                       onClick={onPreviewDrawerAnimation}
-                      className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium cursor-pointer transition-colors ${
+                      className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
                         isLight
                           ? 'bg-sky-500/15 hover:bg-sky-500/25 text-sky-700'
                           : 'bg-sky-500/20 hover:bg-sky-500/32 text-sky-300'
@@ -948,15 +1113,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     </button>
                   </div>
 
-                  {/* Section A: Bubble Panel Expand Animations (GSAP / Flip / genie-web) */}
-                  <div
-                    className={`text-[10.5px] font-semibold mb-1.5 ${
-                      isLight ? 'text-sky-700/85' : 'text-sky-300/90'
-                    }`}
-                  >
-                    ① 开源引擎展开动效（GSAP Flip 变形 / genie-web WebGL 神灯）
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 mb-2.5">
+                  <div className="grid grid-cols-2 gap-2">
                     {DRAWER_ANIMATION_OPTIONS.filter((o) => o.category === 'bubble').map((opt) => {
                       const active = normalizeDrawerAnimation(settings.drawerAnimation) === opt.id
                       return (
@@ -964,7 +1121,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           key={opt.id}
                           type="button"
                           onClick={() => onUpdateSettings({ drawerAnimation: opt.id })}
-                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
+                          className={`p-2 rounded-xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
                             active ? activeCard : subtleCard
                           }`}
                         >
@@ -996,15 +1153,14 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                     })}
                   </div>
 
-                  {/* Special View & Fast GSAP Modes */}
                   <div
-                    className={`text-[10.5px] font-semibold mb-1.5 ${
+                    className={`text-[10.5px] font-semibold pt-1 ${
                       isLight ? 'text-slate-500' : 'text-white/50'
                     }`}
                   >
-                    特殊视图 / 极速展开（GSAP）
+                    特殊视图 / 极速展开
                   </div>
-                  <div className="grid grid-cols-2 gap-2 mb-3.5">
+                  <div className="grid grid-cols-2 gap-2">
                     {DRAWER_ANIMATION_OPTIONS.filter((o) => o.category === 'classic').map((opt) => {
                       const active = normalizeDrawerAnimation(settings.drawerAnimation) === opt.id
                       return (
@@ -1012,7 +1168,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           key={opt.id}
                           type="button"
                           onClick={() => onUpdateSettings({ drawerAnimation: opt.id })}
-                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
+                          className={`p-2 rounded-xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
                             active ? activeCard : subtleCard
                           }`}
                         >
@@ -1028,14 +1184,12 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       )
                     })}
                   </div>
+                </div>
 
-                  {/* Section B: Folder Icon Animation (100% Independent Mix & Match!) */}
-                  <div
-                    className={`text-[10.5px] font-semibold mb-1.5 ${
-                      isLight ? 'text-amber-700/90' : 'text-amber-300/90'
-                    }`}
-                  >
-                    ② 文件夹图标动效（独立混搭 · 控制底座文件夹图标打开时的姿态）
+                {/* Section 2: Folder Icon Pose Animation */}
+                <div className={panelSection}>
+                  <div className="font-semibold text-[12px]">
+                    ② 底座文件夹图标姿态（独立混搭）
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     {FOLDER_ICON_ANIMATION_OPTIONS.map((opt) => {
@@ -1045,7 +1199,7 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                           key={opt.id}
                           type="button"
                           onClick={() => onUpdateSettings({ folderIconAnimation: opt.id })}
-                          className={`p-2 rounded-2xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
+                          className={`p-2 rounded-xl text-left border cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
                             active ? activeCard : subtleCard
                           }`}
                         >
@@ -1063,14 +1217,17 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* Physics feel + reflection/tooltip toggles */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                      物理弹簧阻尼手感
+                {/* Section 3: Motion Feel / Speed */}
+                <div className={panelSection}>
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-[12px]">③ 动画速度与物理弹簧手感</div>
+                      <div className={`text-[10.5px] mt-0.5 ${isLight ? 'text-slate-600' : 'text-white/55'}`}>
+                        同时调节神灯展开时长（干脆 300ms / 丝滑 380ms / 弹性 460ms）与弹簧回弹阻尼
+                      </div>
                     </div>
                     <div
-                      className={`grid grid-cols-3 p-0.5 rounded-xl border ${
+                      className={`grid grid-cols-3 p-0.5 rounded-xl border shrink-0 w-44 ${
                         isLight ? 'bg-slate-900/6 border-slate-900/10' : 'bg-white/8 border-white/12'
                       }`}
                     >
@@ -1092,46 +1249,11 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                       ))}
                     </div>
                   </div>
-
-                  <div>
-                    <div className={`mb-1.5 font-medium ${isLight ? 'text-slate-700' : 'text-white/75'}`}>
-                      视觉细节
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {[
-                        {
-                          label: '底部倒影',
-                          val: settings.showReflection,
-                          toggle: () => onUpdateSettings({ showReflection: !settings.showReflection }),
-                        },
-                        {
-                          label: '悬停名称',
-                          val: settings.showTooltips,
-                          toggle: () => onUpdateSettings({ showTooltips: !settings.showTooltips }),
-                        },
-                      ].map((t) => (
-                        <button
-                          key={t.label}
-                          type="button"
-                          onClick={t.toggle}
-                          className={`flex items-center justify-between px-2.5 py-1.5 rounded-xl border cursor-pointer transition-colors ${
-                            t.val ? activeCard : subtleCard
-                          }`}
-                        >
-                          <span className="text-[11.5px] font-medium">{t.label}</span>
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              t.val ? 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]' : 'bg-slate-400/45'
-                            }`}
-                          />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                 </div>
               </motion.div>
             )}
 
+            {/* ================= TAB 4: 系统与行为（位置锁定 + 自动隐藏 + 快捷键 + 自启） ================= */}
             {tab === 'system' && (
               <motion.div
                 key="tab-system"
@@ -1142,102 +1264,13 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 exit="exit"
                 className="space-y-3.5"
               >
-                {/* Backdrop mode — theme-aware card styling */}
-                <div
-                  className={`flex items-center justify-between gap-3 p-2.5 rounded-2xl border ${
-                    isLight
-                      ? 'border-slate-900/10 bg-white/55 text-slate-800'
-                      : 'border-white/12 bg-white/6 text-white/92'
-                  }`}
-                >
-                  <div>
-                    <div className="font-medium">玻璃穿透背景来源</div>
-                    <div className={`text-[10.5px] mt-0.5 ${isLight ? 'text-slate-600' : 'text-white/55'}`}>
-                      壁纸模式 0 耗电最丝滑；实时窗口模式可折射背后打开的应用
-                    </div>
-                  </div>
-                  <div
-                    className={`flex shrink-0 rounded-xl p-0.5 border ${
-                      isLight ? 'bg-slate-900/6 border-slate-900/10' : 'bg-white/8 border-white/12'
-                    }`}
-                  >
-                    {(['wallpaper', 'live'] as BackdropMode[]).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => onUpdateSettings({ backdropMode: mode })}
-                        className={`px-2.5 py-1 rounded-[10px] text-[11px] font-medium cursor-pointer transition-colors ${
-                          settings.backdropMode === mode
-                            ? 'bg-sky-500 text-white'
-                            : isLight
-                              ? 'text-slate-700'
-                              : 'text-white/70'
-                        }`}
-                      >
-                        {mode === 'wallpaper' ? '桌面壁纸' : '实时窗口'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Size & bottom offset sliders */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <div className="flex justify-between mb-1">
-                      <span className={isLight ? 'text-slate-700' : 'text-white/80'}>Dock 图标尺寸</span>
-                      <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
-                        {settings.iconSize}px
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={38}
-                      max={62}
-                      step={2}
-                      value={settings.iconSize}
-                      style={sliderTrackStyle(settings.iconSize, 38, 62)}
-                      onChange={(e) =>
-                        onUpdateSettings({ iconSize: parseInt(e.target.value, 10) })
-                      }
-                      className="w-full glass-slider"
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex justify-between mb-1">
-                      <span className={isLight ? 'text-slate-700' : 'text-white/80'}>底部悬浮高度</span>
-                      <span className={isLight ? 'text-slate-500' : 'text-white/55'}>
-                        {settings.bottomMargin}px
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={280}
-                      step={2}
-                      value={settings.bottomMargin}
-                      style={sliderTrackStyle(settings.bottomMargin, 0, 280)}
-                      onChange={(e) =>
-                        onUpdateSettings({ bottomMargin: parseInt(e.target.value, 10) })
-                      }
-                      className="w-full glass-slider"
-                    />
-                  </div>
-                </div>
-
                 {/* Dock Dragging / Horizontal Position & Lock Card */}
-                <div
-                  className={`p-2.5 rounded-2xl border space-y-2 ${
-                    isLight
-                      ? 'border-slate-900/10 bg-white/55 text-slate-800'
-                      : 'border-white/12 bg-white/6 text-white/92'
-                  }`}
-                >
+                <div className={panelSection}>
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <div className="font-medium">Dock 自由移动与锁定</div>
+                      <div className="font-semibold text-[12px]">Dock 自由移动与锁定</div>
                       <div className={`text-[10.5px] mt-0.5 ${isLight ? 'text-slate-600' : 'text-white/55'}`}>
-                        未锁定时，直接按住 Dock 空白处可左右/上下拖动，双击空白处自动居中
+                        未锁定时，按住 Dock 空白处可自由拖动，双击空白处自动居中
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -1291,12 +1324,12 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* System behavior switches (6 cards in 2x3 grid) */}
+                {/* System behavior switches */}
                 <div className="grid grid-cols-3 gap-2">
                   {[
                     {
                       label: '贴边自动隐藏',
-                      sub: '滑到底边唤出',
+                      sub: '滑底唤出 · 点外秒收',
                       value: settings.autoHide,
                       onClick: () => onUpdateSettings({ autoHide: !settings.autoHide }),
                     },
@@ -1315,13 +1348,6 @@ export const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                         onUpdateSettings({
                           showRunningIndicators: !settings.showRunningIndicators,
                         }),
-                    },
-                    {
-                      label: '液态玻璃回收站',
-                      sub: settings.showRecycleBin ? '右侧显示 · 拖入删除' : '已隐藏回收站',
-                      value: settings.showRecycleBin,
-                      onClick: () =>
-                        onUpdateSettings({ showRecycleBin: !settings.showRecycleBin }),
                     },
                     {
                       label: 'Alt+Space 命令栏',
