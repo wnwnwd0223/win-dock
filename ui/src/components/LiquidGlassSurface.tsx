@@ -33,6 +33,10 @@ interface LiquidGlassSurfaceProps {
   paused?: boolean
   /** Temporarily bypass SVG refraction pass while scaling/animating */
   disableSvgRefract?: boolean
+  /** Render blur+saturation directly on the backdrop canvas (pixel-identical to Genie WebGL snapshot, zero handoff jump!) */
+  directBlurCanvas?: boolean
+  /** Temporarily hold the current canvas frame (e.g. during Genie warp) so ending frame matches 1:1 before resuming live stream */
+  freezeBackdrop?: boolean
   /** Notifies parent (e.g. App Win32 hit-rect sync) whenever surface mounts or changes size */
   onBoundsChange?: () => void
 }
@@ -159,7 +163,7 @@ function parseCornerRadiusPx(roundedClass: string): number {
   return 22
 }
 
-function getFrostedTintGradient(material: GlassMaterial, isLight: boolean, opacity: number): string {
+export function getFrostedTintGradient(material: GlassMaterial, isLight: boolean, opacity: number): string {
   const a = Math.max(0.01, Math.min(0.96, opacity))
 
   if (material === 'frosted-acrylic') {
@@ -206,6 +210,8 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     layoutKey,
     paused = false,
     disableSvgRefract = false,
+    directBlurCanvas = false,
+    freezeBackdrop = false,
     onBoundsChange,
   }) => {
     const internalRef = useRef<HTMLDivElement | null>(null)
@@ -216,6 +222,8 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     )
     const onBoundsChangeRef = useRef(onBoundsChange)
     onBoundsChangeRef.current = onBoundsChange
+    const freezeBackdropRef = useRef(freezeBackdrop)
+    freezeBackdropRef.current = freezeBackdrop
 
     const [rect, setRect] = useState<{
       left: number
@@ -234,103 +242,116 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     const specFactor = Math.max(0, Math.min(1.5, specularIntensity / 100))
     const bleedPx = Math.max(36, effectiveBlur + 24)
 
-    const drawBackdropCanvas = useCallback(() => {
-      const canvas = bgCanvasRef.current
-      const el = containerRef.current
-      if (el) {
-        const fresh = getUntransformedViewportRect(el)
-        if (fresh.width >= 10 && fresh.height >= 10) {
-          measuredRectRef.current = fresh
+    const drawBackdropCanvas = useCallback(
+      (forceRepaint = false) => {
+        const canvas = bgCanvasRef.current
+        if (!canvas) return
+        // While Genie is animating, hold the already-painted takeoff frame so the live surface matches the snapshot 1:1 on arrival
+        if (freezeBackdropRef.current && !forceRepaint && canvas.dataset.painted === '1') return
+
+        const el = containerRef.current
+        if (el) {
+          const fresh = getUntransformedViewportRect(el)
+          if (fresh.width >= 10 && fresh.height >= 10) {
+            measuredRectRef.current = fresh
+          }
         }
-      }
-      const r = measuredRectRef.current
-      const { img, src, captureRect } = getLatestDecodedBackdropInfo()
-      if (!canvas || !r || !viewport || !img || !img.complete || img.naturalWidth === 0) return
+        const r = measuredRectRef.current
+        const { img, src, captureRect } = getLatestDecodedBackdropInfo()
+        if (!r || !viewport || !img || !img.complete || img.naturalWidth === 0) return
 
-      const targetW = Math.max(2, Math.ceil(r.width + bleedPx * 2))
-      const targetH = Math.max(2, Math.ceil(r.height + bleedPx * 2))
+        const targetW = Math.max(2, Math.ceil(r.width + bleedPx * 2))
+        const targetH = Math.max(2, Math.ceil(r.height + bleedPx * 2))
 
-      const imgW = img.naturalWidth
-      const imgH = img.naturalHeight
+        const imgW = img.naturalWidth
+        const imgH = img.naturalHeight
 
-      let scaleX: number
-      let scaleY: number
-      let sx: number
-      let sy: number
+        let scaleX: number
+        let scaleY: number
+        let sx: number
+        let sy: number
 
-      const isLiveImg = Boolean(src && src.startsWith('https://glassdock.live/'))
-      if (backdropMode === 'live' && isLiveImg && (!captureRect || captureRect.width <= 1 || captureRect.height <= 1)) {
-        // Defensive guard: never stretch a live DXGI frame without a valid captureRect across the entire screen
-        return
-      }
-
-      if (backdropMode === 'live' && captureRect && captureRect.width > 1 && captureRect.height > 1) {
-        // The frame must FULLY cover the glass body (bleed may overhang). Otherwise (e.g. DXGI still narrowed to the Dock strip)
-        // keep the previous complete pixels instead of stretching/clamping a partial frame into the surface (= mis-pasted corners).
-        const surfLeft = r.left - bleedPx
-        const surfTop = r.top - bleedPx
-        const capRight = captureRect.x + captureRect.width
-        const capBottom = captureRect.y + captureRect.height
-        const tol = 2
-        const firstPaint = false // never paint a frame that does not fully cover the bubble (a strip frame clamped into the bubble = stretched taskbar icons)
-        if (
-          !firstPaint &&
-          (r.left < captureRect.x - tol ||
-            r.top < captureRect.y - tol ||
-            r.left + r.width > capRight + tol ||
-            r.top + r.height > capBottom + tol)
-        ) {
+        const isLiveImg = Boolean(src && src.startsWith('https://glassdock.live/'))
+        if (backdropMode === 'live' && isLiveImg && (!captureRect || captureRect.width <= 1 || captureRect.height <= 1)) {
+          // Defensive guard: never stretch a live DXGI frame without a valid captureRect across the entire screen
           return
         }
-        scaleX = imgW / captureRect.width
-        scaleY = imgH / captureRect.height
-        sx = (surfLeft - captureRect.x) * scaleX
-        sy = (surfTop - captureRect.y) * scaleY
-      } else {
-        // Image without a captureRect is ALWAYS the screen-sized wallpaper (also while live mode waits for its first DXGI frame)
-        const refW = viewport.screenWidth
-        const refH = viewport.screenHeight
-        const absX = viewport.winLeft + r.left - bleedPx
-        const absY = viewport.winTop + r.top - bleedPx
-        scaleX = imgW / Math.max(1, refW)
-        scaleY = imgH / Math.max(1, refH)
-        sx = absX * scaleX
-        sy = absY * scaleY
-      }
 
-      // Only resize canvas when dimensions actually change (avoids clearing pixels between live frames!)
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW
-        canvas.height = targetH
-      }
+        if (backdropMode === 'live' && captureRect && captureRect.width > 1 && captureRect.height > 1) {
+          // The frame must FULLY cover the glass body (bleed may overhang). Otherwise (e.g. DXGI still narrowed to the Dock strip)
+          // keep the previous complete pixels instead of stretching/clamping a partial frame into the surface (= mis-pasted corners).
+          const surfLeft = r.left - bleedPx
+          const surfTop = r.top - bleedPx
+          const capRight = captureRect.x + captureRect.width
+          const capBottom = captureRect.y + captureRect.height
+          const tol = 2
+          const firstPaint = false // never paint a frame that does not fully cover the bubble (a strip frame clamped into the bubble = stretched taskbar icons)
+          if (
+            !firstPaint &&
+            (r.left < captureRect.x - tol ||
+              r.top < captureRect.y - tol ||
+              r.left + r.width > capRight + tol ||
+              r.top + r.height > capBottom + tol)
+          ) {
+            return
+          }
+          scaleX = imgW / captureRect.width
+          scaleY = imgH / captureRect.height
+          sx = (surfLeft - captureRect.x) * scaleX
+          sy = (surfTop - captureRect.y) * scaleY
+        } else {
+          // Image without a captureRect is ALWAYS the screen-sized wallpaper (also while live mode waits for its first DXGI frame)
+          const refW = viewport.screenWidth
+          const refH = viewport.screenHeight
+          const absX = viewport.winLeft + r.left - bleedPx
+          const absY = viewport.winTop + r.top - bleedPx
+          scaleX = imgW / Math.max(1, refW)
+          scaleY = imgH / Math.max(1, refH)
+          sx = absX * scaleX
+          sy = absY * scaleY
+        }
 
-      const ctx = canvas.getContext('2d', { alpha: false })
-      if (!ctx) return
+        // Only resize canvas when dimensions actually change (avoids clearing pixels between live frames!)
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW
+          canvas.height = targetH
+        }
 
-      const sw = targetW * scaleX
-      const sh = targetH * scaleY
+        const ctx = canvas.getContext('2d', { alpha: false })
+        if (!ctx) return
 
-      // Clamp source rectangle cleanly within image bounds
-      const csx = Math.max(0, Math.min(imgW - 1, sx))
-      const csy = Math.max(0, Math.min(imgH - 1, sy))
-      const csw = Math.max(1, Math.min(imgW - csx, sw - (csx - sx)))
-      const csh = Math.max(1, Math.min(imgH - csy, sh - (csy - sy)))
-      const dx = (csx - sx) / Math.max(0.0001, scaleX)
-      const dy = (csy - sy) / Math.max(0.0001, scaleY)
-      const dw = csw / Math.max(0.0001, scaleX)
-      const dh = csh / Math.max(0.0001, scaleY)
+        const sw = targetW * scaleX
+        const sh = targetH * scaleY
 
-      // Atomic repaint: clear stale pixels first (same task => no visible blank frame), so nothing from a previous frame survives
-      ctx.fillStyle = '#000'
-      ctx.fillRect(0, 0, targetW, targetH)
-      ctx.drawImage(img, csx, csy, csw, csh, dx, dy, dw, dh)
-      canvas.dataset.painted = '1'
-    }, [viewport, backdropMode, bleedPx])
+        // Clamp source rectangle cleanly within image bounds
+        const csx = Math.max(0, Math.min(imgW - 1, sx))
+        const csy = Math.max(0, Math.min(imgH - 1, sy))
+        const csw = Math.max(1, Math.min(imgW - csx, sw - (csx - sx)))
+        const csh = Math.max(1, Math.min(imgH - csy, sh - (csy - sy)))
+        const dx = (csx - sx) / Math.max(0.0001, scaleX)
+        const dy = (csy - sy) / Math.max(0.0001, scaleY)
+        const dw = csw / Math.max(0.0001, scaleX)
+        const dh = csh / Math.max(0.0001, scaleY)
+
+        // Atomic repaint: clear stale pixels first (same task => no visible blank frame), so nothing from a previous frame survives
+        ctx.filter = 'none'
+        ctx.fillStyle = '#000'
+        ctx.fillRect(0, 0, targetW, targetH)
+        if (directBlurCanvas) {
+          ctx.filter = `blur(${effectiveBlur}px) saturate(${effectiveSat}%)`
+        }
+        ctx.drawImage(img, csx, csy, csw, csh, dx, dy, dw, dh)
+        ctx.filter = 'none'
+        canvas.dataset.painted = '1'
+        canvas.dataset.blurred = directBlurCanvas ? '1' : '0'
+      },
+      [viewport, backdropMode, bleedPx, directBlurCanvas, effectiveBlur, effectiveSat]
+    )
 
     // Let the genie snapshot force a synchronous repaint of this exact canvas (never snapshot an unpainted/blank backdrop => no white veil)
     useLayoutEffect(() => {
       const c = bgCanvasRef.current as (HTMLCanvasElement & { __repaint?: () => void }) | null
-      if (c) c.__repaint = drawBackdropCanvas
+      if (c) c.__repaint = () => drawBackdropCanvas(true)
     })
 
     const measureRect = () => {
@@ -396,8 +417,15 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
     // Paint immediately when layout/viewport changes AND subscribe to zero-flicker live DXGI frames
     useLayoutEffect(() => {
       drawBackdropCanvas()
-      return subscribeDecodedBackdrop(drawBackdropCanvas)
+      return subscribeDecodedBackdrop(() => drawBackdropCanvas(false))
     }, [drawBackdropCanvas, rect, backdropUrl])
+
+    // When unfreezing after Genie finishes, smoothly resume drawing latest live frames without any jump
+    useEffect(() => {
+      if (!freezeBackdrop) {
+        drawBackdropCanvas(false)
+      }
+    }, [freezeBackdrop, drawBackdropCanvas])
 
     // Exact 1:1 mapping to liquid-glass-react's internal `blur((overLight ? 12 : 4) + blurAmount * 32)`
     const blurBase = isLight ? 12 : 4
@@ -486,40 +514,71 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = React.memo(
             />
           )}
 
-          {/* Optional tint ONLY when opacity > 0.01 (0% by default on all 4 official liquid presets!) */}
-          {tintBackground && (
-            <div className="absolute inset-0" style={{ background: tintBackground }} />
-          )}
-
-          {/* Authentic rdev/liquid-glass-react component (unobstructed!) */}
-          {glassW > 12 && glassH > 12 && (
-            <div
-              className="lgr-fill absolute inset-0"
-              style={{ opacity: Math.max(0.7, Math.min(1, 0.78 + specFactor * 0.22)) }}
-            >
-              <LiquidGlass
-                key={`${Math.round(glassW / 24)}x${Math.round(glassH / 24)}-${liquidMode}`}
-                displacementScale={displacementScale}
-                blurAmount={liquidBlurAmount}
-                saturation={effectiveSat}
-                aberrationIntensity={aberrationIntensity}
-                elasticity={effectiveElasticity}
-                cornerRadius={cornerRadiusPx}
-                overLight={isLight}
-                mode={liquidMode}
-                padding="0px"
-                mouseContainer={null}
-                globalMousePos={STATIC_MOUSE}
-                mouseOffset={STATIC_MOUSE}
+          {/* Direct-blur mode (used by Genie drawer): 100% pixel-identical to Genie WebGL snapshot — zero blur/color/border jump on handoff! */}
+          {directBlurCanvas && glassW > 12 && glassH > 12 ? (
+            <>
+              {isLight && (
+                <>
+                  <div className="absolute inset-0 bg-black/20" />
+                  <div className="absolute inset-0 bg-black mix-blend-overlay" />
+                </>
+              )}
+              {tintBackground && (
+                <div className="absolute inset-0" style={{ background: tintBackground }} />
+              )}
+              {/* Matching diagonal Fresnel luminous rim */}
+              <div
+                className="absolute inset-0"
                 style={{
-                  position: 'absolute',
-                  top: '50%',
-                  left: '50%',
+                  borderRadius: `${cornerRadiusPx}px`,
+                  padding: '1.5px',
+                  opacity: Math.max(0.55, Math.min(1, 0.72 + specFactor * 0.25)),
+                  WebkitMask: 'linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)',
+                  WebkitMaskComposite: 'xor',
+                  maskComposite: 'exclude',
+                  background:
+                    'linear-gradient(135deg, rgba(255,255,255,0.52) 0%, rgba(255,255,255,0.16) 40%, rgba(255,255,255,0.34) 75%, rgba(255,255,255,0.62) 100%)',
                 }}
-              >
-                <div style={{ width: glassW, height: glassH }} />
-              </LiquidGlass>
-            </div>
+              />
+            </>
+          ) : (
+            <>
+              {/* Optional tint ONLY when opacity > 0.01 (0% by default on all 4 official liquid presets!) */}
+              {tintBackground && (
+                <div className="absolute inset-0" style={{ background: tintBackground }} />
+              )}
+
+              {/* Authentic rdev/liquid-glass-react component (unobstructed!) */}
+              {glassW > 12 && glassH > 12 && (
+                <div
+                  className="lgr-fill absolute inset-0"
+                  style={{ opacity: Math.max(0.7, Math.min(1, 0.78 + specFactor * 0.22)) }}
+                >
+                  <LiquidGlass
+                    key={`${Math.round(glassW / 24)}x${Math.round(glassH / 24)}-${liquidMode}`}
+                    displacementScale={displacementScale}
+                    blurAmount={liquidBlurAmount}
+                    saturation={effectiveSat}
+                    aberrationIntensity={aberrationIntensity}
+                    elasticity={effectiveElasticity}
+                    cornerRadius={cornerRadiusPx}
+                    overLight={isLight}
+                    mode={liquidMode}
+                    padding="0px"
+                    mouseContainer={null}
+                    globalMousePos={STATIC_MOUSE}
+                    mouseOffset={STATIC_MOUSE}
+                    style={{
+                      position: 'absolute',
+                      top: '50%',
+                      left: '50%',
+                    }}
+                  >
+                    <div style={{ width: glassW, height: glassH }} />
+                  </LiquidGlass>
+                </div>
+              )}
+            </>
           )}
 
           {meta.usesGrain && (

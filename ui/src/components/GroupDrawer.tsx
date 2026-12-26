@@ -300,6 +300,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
   const [isAnimating, setIsAnimating] = useState(true)
   const isGenieMode = activeAnim === 'genie-webgl'
   const [genieRevealed, setGenieRevealed] = useState(!isGenieMode)
+  const [genieBackdropFrozen, setGenieBackdropFrozen] = useState(isGenieMode)
   const [editing, setEditing] = useState(false)
   const [draftName, setDraftName] = useState(group.name)
   const [filterText, setFilterText] = useState('')
@@ -641,20 +642,26 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
     { scope: bubbleWrapRef, dependencies: [group.id, activeAnim, isFanMode, motionFeel] }
   )
 
-  // === Open-source Engine 2: genie-web (WebGL macOS Genie Mesh Warp with <4ms Aligned Liquid Snapshot + Seamless Handoff) ===
+  // === Open-source Engine 2: genie-web (WebGL macOS Genie Mesh Warp with Pixel-Identical Direct-Blur Snapshot & 0ms Freeze Handoff) ===
   useEffect(() => {
-    if (isFanMode || !isGenieMode) return
+    if (isFanMode || !isGenieMode) {
+      setGenieBackdropFrozen(false)
+      return
+    }
     const bubbleEl = bubbleWrapRef.current
     if (!bubbleEl) return
 
     let cancelled = false
+    let unfreezeTimer: number | null = null
     setIsAnimating(true)
     setGenieRevealed(false)
+    setGenieBackdropFrozen(true)
 
     const captureDrawerFast = async (targetEl: HTMLElement): Promise<HTMLCanvasElement> => {
       const wrapRect = targetEl.getBoundingClientRect()
       const cardEl = drawerRef.current ?? targetEl
       const cardRect = cardEl.getBoundingClientRect()
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const w = Math.max(16, Math.round(wrapRect.width))
       const h = Math.max(16, Math.round(wrapRect.height))
       const cardW = Math.max(16, Math.round(cardRect.width))
@@ -662,10 +669,11 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
       const radius = cornerStyle === 'pill' ? 28 : cornerStyle === 'sharp' ? 14 : 22
 
       const canvas = document.createElement('canvas')
-      canvas.width = w
-      canvas.height = h
+      canvas.width = Math.round(w * dpr)
+      canvas.height = Math.round(h * dpr)
       const ctx = canvas.getContext('2d')
       if (!ctx) return canvas
+      ctx.scale(dpr, dpr)
 
       // Always use the exact latest decoded live DXGI / wallpaper image + captureRect from LiquidGlassSurface's store
       const backdropInfo = getLatestDecodedBackdropInfo()
@@ -673,12 +681,11 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
       const liveImg = hasLiveImg ? backdropInfo.img : cachedBackdropImg
       const capRect = hasLiveImg ? backdropInfo.captureRect : null
 
-      // 1. Rounded liquid-glass panel body aligned 1:1 with liquid-glass-react (ZERO dark/milky fake tint!)
+      // 1. Rounded liquid-glass panel body — 1:1 pixel-identical copy of LiquidGlassSurface's pre-blurred canvas!
       ctx.save()
-      drawRoundedRectPath(ctx, 0.5, 0.5, cardW - 1, cardH - 1, radius)
+      drawRoundedRectPath(ctx, 0, 0, cardW, cardH, radius)
       ctx.clip()
 
-      // Preferred: reuse the REAL glass surface's already-painted backdrop canvas => snapshot pixels == final bubble pixels (no seam)
       const surfCanvas = cardEl.querySelector<HTMLCanvasElement>('canvas[data-lg-bg="1"]') as
         | (HTMLCanvasElement & { __repaint?: () => void })
         | null
@@ -687,18 +694,14 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
       if (surfCanvas && surfCanvas.dataset.painted === '1' && surfCanvas.width > 2 && surfCanvas.height > 2) {
         const bleedPx = Math.round((surfCanvas.width - cardW) / 2)
         if (bleedPx >= 0 && bleedPx < 200) {
-          ctx.filter = `blur(${Math.max(0, Math.min(40, blurStrength))}px) saturate(${Math.max(80, Math.min(250, saturationBoost))}%)`
-          ctx.globalAlpha = Math.max(0.7, Math.min(1, 0.78 + Math.max(0, Math.min(1.5, specularIntensity / 100)) * 0.22))
-          ctx.drawImage(surfCanvas, -bleedPx, -bleedPx)
-          ctx.globalAlpha = 1
-          ctx.filter = 'none'
-          // Real glass = raw backdrop canvas + blurred layer at opacity o (lgr-fill). Reproduce that mix so blur level matches at hand-off
-          const o = Math.max(0.7, Math.min(1, 0.78 + Math.max(0, Math.min(1.5, specularIntensity / 100)) * 0.22))
-          ctx.save()
-          ctx.globalAlpha = 1 - o
-          ctx.globalCompositeOperation = 'destination-over'
-          ctx.drawImage(surfCanvas, -bleedPx, -bleedPx)
-          ctx.restore()
+          if (surfCanvas.dataset.blurred === '1') {
+            // Direct-blur canvas already holds exact blur + saturation => 1:1 pixel copy, ZERO blur/color mismatch!
+            ctx.drawImage(surfCanvas, -bleedPx, -bleedPx)
+          } else {
+            ctx.filter = `blur(${Math.max(0, Math.min(40, blurStrength))}px) saturate(${Math.max(80, Math.min(250, saturationBoost))}%)`
+            ctx.drawImage(surfCanvas, -bleedPx, -bleedPx)
+            ctx.filter = 'none'
+          }
           usedSurfaceCanvas = true
         }
       }
@@ -752,27 +755,42 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         ctx.filter = 'none'
       }
 
-      // Replicate liquid-glass-react's exact overLight contrast layers when in light mode
+      // Match LiquidGlassSurface direct-blur mode layers in exact order: light contrast -> tint -> ambient group wash
       if (isLight) {
         ctx.save()
-        ctx.globalAlpha = usedSurfaceCanvas
-          ? Math.max(0.7, Math.min(1, 0.78 + Math.max(0, Math.min(1.5, specularIntensity / 100)) * 0.22))
-          : 1
         ctx.fillStyle = 'rgba(0, 0, 0, 0.2)'
         ctx.fillRect(0, 0, cardW, cardH)
-        ctx.save()
         ctx.globalCompositeOperation = 'overlay'
         ctx.fillStyle = '#000000'
         ctx.fillRect(0, 0, cardW, cardH)
         ctx.restore()
-        ctx.restore()
       }
 
-      // Strictly honor user's glassOpacity (0% on official liquid-glass-react presets => ZERO veil!)
       if (glassOpacity > 0.01) {
-        ctx.fillStyle = isLight
-          ? `rgba(255, 255, 255, ${Math.min(0.95, glassOpacity)})`
-          : `rgba(18, 22, 34, ${Math.min(0.95, glassOpacity)})`
+        const a = Math.max(0.01, Math.min(0.96, glassOpacity))
+        if (material === 'frosted-acrylic' || material === 'mica-silk') {
+          const g = ctx.createLinearGradient(0, 0, 0, cardH)
+          if (material === 'frosted-acrylic') {
+            g.addColorStop(0, isLight ? `rgba(248,250,252,${a})` : `rgba(30,33,40,${a})`)
+            g.addColorStop(
+              1,
+              isLight
+                ? `rgba(235,240,248,${Math.min(0.96, a * 1.04)})`
+                : `rgba(19,21,26,${Math.min(0.96, a * 1.06)})`
+            )
+          } else {
+            g.addColorStop(0, isLight ? `rgba(246,249,255,${a})` : `rgba(28,33,46,${a})`)
+            g.addColorStop(
+              1,
+              isLight
+                ? `rgba(236,241,252,${a * 0.95})`
+                : `rgba(20,23,33,${Math.min(0.96, a * 1.04)})`
+            )
+          }
+          ctx.fillStyle = g
+        } else {
+          ctx.fillStyle = isLight ? `rgba(255, 255, 255, ${a})` : `rgba(15, 23, 42, ${a})`
+        }
         ctx.fillRect(0, 0, cardW, cardH)
       }
 
@@ -786,18 +804,91 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
       ctx.fillRect(0, 0, cardW, 56)
       ctx.restore()
 
-      // 2. Group header dot + title
+      // 2. Group header dot + title + count badge (read exact layout coordinates from DOM)
+      const headingEl = cardEl.querySelector('h2')
+      const headingRect = headingEl?.getBoundingClientRect()
+      const headerMidY = headingRect ? headingRect.top - wrapRect.top + headingRect.height / 2 : 24
+
       ctx.fillStyle = groupPalette.dot
       ctx.beginPath()
-      ctx.arc(24, 24, 5, 0, Math.PI * 2)
+      ctx.arc(25, headerMidY, 5, 0, Math.PI * 2)
       ctx.fill()
 
       ctx.font = '600 14px "Segoe UI Variable", "Microsoft YaHei UI", sans-serif'
       ctx.fillStyle = isLight ? 'rgba(30,41,59,0.95)' : 'rgba(255,255,255,0.95)'
       ctx.shadowColor = isLight ? 'rgba(255,255,255,0.75)' : 'rgba(0,0,0,0.65)'
       ctx.shadowBlur = 4
+      ctx.textAlign = 'left'
       ctx.textBaseline = 'middle'
-      ctx.fillText(group.name, 36, 24, Math.max(80, cardW - 180))
+      const titleX = headingRect ? headingRect.left - wrapRect.left : 36
+      ctx.fillText(group.name, titleX, headerMidY, Math.max(80, cardW - 220))
+
+      // Mirror visible pill/icon buttons & empty-state prompt at exact DOM rects so nothing pops in after arrival
+      ctx.shadowBlur = 0
+      const allBtns = cardEl.querySelectorAll<HTMLButtonElement>('button')
+      allBtns.forEach((btn) => {
+        if (btn.closest('[data-gsap-tile]')) return
+        const br = btn.getBoundingClientRect()
+        if (br.width < 8 || br.height < 8) return
+        const bx = br.left - wrapRect.left
+        const by = br.top - wrapRect.top
+        if (by + br.height < 0 || by > cardH) return
+        const cs = window.getComputedStyle(btn)
+        const bg = cs.backgroundColor
+        const borderCol = cs.borderColor
+        const borderW = parseFloat(cs.borderTopWidth) || 0
+        const brRadius = Math.min(br.width / 2, br.height / 2, parseFloat(cs.borderRadius) || 10)
+        ctx.save()
+        drawRoundedRectPath(ctx, bx, by, br.width, br.height, brRadius)
+        if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+          ctx.fillStyle = bg
+          ctx.fill()
+        }
+        if (borderW > 0.2 && borderCol && borderCol !== 'rgba(0, 0, 0, 0)') {
+          ctx.strokeStyle = borderCol
+          ctx.lineWidth = borderW
+          if (cs.borderTopStyle === 'dashed') ctx.setLineDash([4, 3])
+          ctx.stroke()
+          ctx.setLineDash([])
+        }
+        const spanEl = btn.querySelector<HTMLElement>('span')
+        const labelText = (spanEl?.textContent || btn.innerText || '').trim()
+        if (labelText && br.width > 34) {
+          const spanCs = spanEl ? window.getComputedStyle(spanEl) : cs
+          ctx.font = `${spanCs.fontWeight || '500'} ${spanCs.fontSize || cs.fontSize || '11.5px'} "Segoe UI Variable", "Microsoft YaHei UI", sans-serif`
+          ctx.fillStyle = spanCs.color || cs.color || (isLight ? 'rgba(30,41,59,0.9)' : 'rgba(255,255,255,0.9)')
+          ctx.textBaseline = 'middle'
+          const sr = spanEl?.getBoundingClientRect()
+          if (sr && sr.width > 4 && sr.height > 4) {
+            ctx.textAlign = 'left'
+            ctx.fillText(labelText, sr.left - wrapRect.left, sr.top - wrapRect.top + sr.height / 2, sr.width + 6)
+          } else {
+            ctx.textAlign = 'center'
+            ctx.fillText(labelText, bx + br.width / 2, by + br.height / 2, br.width - 8)
+          }
+        }
+        ctx.restore()
+      })
+
+      // Mirror empty-state helper text if visible
+      if (apps.length === 0 && !isLiveFolder) {
+        const helperText = '直接拖入桌面的软件或文件夹，或快捷添加：'
+        const hintEl = Array.from(cardEl.querySelectorAll<HTMLElement>('div')).find(
+          (el) => el.childElementCount === 0 && el.textContent?.trim() === helperText
+        )
+        if (hintEl) {
+          const hr = hintEl.getBoundingClientRect()
+          if (hr.width > 10 && hr.height > 8) {
+            ctx.save()
+            ctx.font = '400 12px "Segoe UI Variable", "Microsoft YaHei UI", sans-serif'
+            ctx.fillStyle = isLight ? 'rgba(71,85,105,0.92)' : 'rgba(255,255,255,0.62)'
+            ctx.textAlign = 'left'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(helperText, hr.left - wrapRect.left, hr.top - wrapRect.top + hr.height / 2)
+            ctx.restore()
+          }
+        }
+      }
 
       // 3. Draw every already-decoded app icon & label directly
       const tileEls = targetEl.querySelectorAll<HTMLElement>('[data-gsap-tile]')
@@ -829,14 +920,16 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
       })
       ctx.restore()
 
-      // 4. Dual luminous diagonal Fresnel border matching liquid-glass-react
+      // 4. Dual luminous diagonal Fresnel border — exact match with LiquidGlassSurface direct-blur rim
+      const specFactor = Math.max(0, Math.min(1.5, specularIntensity / 100))
       ctx.save()
-      drawRoundedRectPath(ctx, 0.75, 0.75, cardW - 1.5, cardH - 1.5, radius)
+      ctx.globalAlpha = Math.max(0.55, Math.min(1, 0.72 + specFactor * 0.25))
+      drawRoundedRectPath(ctx, 0.75, 0.75, cardW - 1.5, cardH - 1.5, Math.max(1, radius - 0.5))
       const rimGrad = ctx.createLinearGradient(0, 0, cardW, cardH)
-      rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.55)')
-      rimGrad.addColorStop(0.4, 'rgba(255, 255, 255, 0.18)')
-      rimGrad.addColorStop(0.75, 'rgba(255, 255, 255, 0.35)')
-      rimGrad.addColorStop(1, 'rgba(255, 255, 255, 0.65)')
+      rimGrad.addColorStop(0, 'rgba(255, 255, 255, 0.52)')
+      rimGrad.addColorStop(0.4, 'rgba(255, 255, 255, 0.16)')
+      rimGrad.addColorStop(0.75, 'rgba(255, 255, 255, 0.34)')
+      rimGrad.addColorStop(1, 'rgba(255, 255, 255, 0.62)')
       ctx.strokeStyle = rimGrad
       ctx.lineWidth = 1.5
       ctx.stroke()
@@ -858,36 +951,20 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
       return canvas
     }
 
-    const playSeamlessHandoff = () => {
-      const host = bubbleWrapRef.current
-      const snap = lastGenieSnapshotRef.current
-      if (!host || !snap) return
+    const revealSynchronously = () => {
+      // Remove .genie-hidden synchronously in the exact same frame genie-web releases its WebGL canvas (0ms gap, zero blink!)
       seamCanvasRef.current?.remove()
-      const overlay = document.createElement('canvas')
-      overlay.width = snap.width
-      overlay.height = snap.height
-      const octx = overlay.getContext('2d')
-      if (octx) octx.drawImage(snap, 0, 0)
-      Object.assign(overlay.style, {
-        position: 'absolute',
-        inset: '0',
-        width: '100%',
-        height: '100%',
-        pointerEvents: 'none',
-        zIndex: '60',
-        opacity: '1',
-      })
-      host.appendChild(overlay)
-      seamCanvasRef.current = overlay
-      gsap.to(overlay, {
-        opacity: 0,
-        duration: 0.3,
-        ease: 'power1.out',
-        onComplete: () => {
-          overlay.remove()
-          if (seamCanvasRef.current === overlay) seamCanvasRef.current = null
-        },
-      })
+      seamCanvasRef.current = null
+      bubbleWrapRef.current?.classList.remove('genie-hidden')
+      setGenieRevealed(true)
+      setIsAnimating(false)
+      onSyncRects()
+      // Keep the arrival frame frozen briefly so the eye sees a rock-solid freeze-frame, then seamlessly resume live video/desktop updates
+      if (unfreezeTimer) window.clearTimeout(unfreezeTimer)
+      unfreezeTimer = window.setTimeout(() => {
+        unfreezeTimer = null
+        if (!cancelled) setGenieBackdropFrozen(false)
+      }, 90)
     }
 
     const raf = requestAnimationFrame(() => {
@@ -913,26 +990,24 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
         void genie
           .show()
           .then(() => {
-            if (!cancelled) playSeamlessHandoff()
+            if (!cancelled) revealSynchronously()
           })
           .catch(() => {
-            if (bubbleWrapRef.current) {
-              bubbleWrapRef.current.style.visibility = 'visible'
-              gsap.fromTo(
-                bubbleWrapRef.current,
-                { opacity: 0, y: 24, scale: 0.78 },
-                { opacity: 1, y: 0, scale: 1, duration: 0.22, ease: 'power3.out' }
-              )
-            }
-          })
-          .finally(() => {
             if (!cancelled) {
-              setGenieRevealed(true)
-              setIsAnimating(false)
-              onSyncRects()
+              bubbleWrapRef.current?.classList.remove('genie-hidden')
+              if (bubbleWrapRef.current) {
+                bubbleWrapRef.current.style.visibility = 'visible'
+                gsap.fromTo(
+                  bubbleWrapRef.current,
+                  { opacity: 0, y: 24, scale: 0.78 },
+                  { opacity: 1, y: 0, scale: 1, duration: 0.22, ease: 'power3.out' }
+                )
+              }
+              revealSynchronously()
             }
           })
       } catch {
+        bubbleWrapRef.current?.classList.remove('genie-hidden')
         if (bubbleWrapRef.current) {
           bubbleWrapRef.current.style.visibility = 'visible'
           gsap.fromTo(
@@ -945,11 +1020,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
               duration: 0.22,
               ease: 'power3.out',
               onComplete: () => {
-                if (!cancelled) {
-                  setGenieRevealed(true)
-                  setIsAnimating(false)
-                  onSyncRects()
-                }
+                if (!cancelled) revealSynchronously()
               },
             }
           )
@@ -959,6 +1030,7 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
 
     return () => {
       cancelled = true
+      if (unfreezeTimer) window.clearTimeout(unfreezeTimer)
       cancelAnimationFrame(raf)
       if (isPresent) {
         genieRef.current?.destroy()
@@ -1336,6 +1408,8 @@ export const GroupDrawer: React.FC<GroupDrawerProps> = ({
           roundedClass={roundedClass}
           layoutKey={layoutKey}
           disableSvgRefract={isAnimating || isGenieMode}
+          directBlurCanvas={isGenieMode}
+          freezeBackdrop={isGenieMode && genieBackdropFrozen}
           onBoundsChange={onSyncRects}
           className={dragOver ? 'ring-2 ring-sky-400 shadow-[0_0_32px_rgba(56,189,248,0.42)]' : ''}
           contentClassName="relative px-5 pt-3.5 pb-4"
